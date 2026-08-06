@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Clean Local Image Browser — Standalone Mockup</title>
+  <title>Gallery — Standalone Mockup</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body class="h-full bg-slate-900 text-slate-100 font-sans antialiased overflow-hidden flex flex-col select-none">
@@ -14,18 +14,18 @@
     <!-- VS Code Style Window Title Bar -->
     <div class="flex items-center justify-between pl-3 pr-0 h-9 border-b border-slate-800/80 bg-[#1e1e1e] text-xs text-slate-300 relative">
       <!-- Left: App Icon & Name -->
-      <div className="flex items-center gap-2 z-10" style="display: flex; align-items: center; gap: 0.5rem;">
+      <div class="flex items-center gap-2 z-10" style="display: flex; align-items: center; gap: 0.5rem;">
         <div class="flex items-center gap-1.5 font-medium text-slate-200">
           <svg class="w-3.5 h-3.5 text-indigo-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z" />
           </svg>
-          <span class="font-semibold tracking-tight text-[11px] text-slate-200">Image Browser</span>
+          <span class="font-semibold tracking-tight text-[11px] text-slate-200">Gallery</span>
         </div>
       </div>
 
       <!-- Center: App Title -->
       <div class="absolute left-1/2 -translate-x-1/2 flex items-center gap-1.5 pointer-events-none text-xs font-medium text-slate-200 truncate max-w-md">
-        <span class="truncate font-medium">Remix Local Image Browser — All Images</span>
+        <span class="truncate font-medium">Gallery — All Images</span>
       </div>
 
       <!-- Right: Theme Toggle & Window Controls -->
@@ -110,8 +110,8 @@
 
         <div class="h-4 w-px bg-slate-800 my-auto"></div>
 
-        <!-- Refine Filters Button -->
-        <button class="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700/80 transition-colors">
+        <!-- Refine Filters Button (Active state shown) -->
+        <button class="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-indigo-500 bg-indigo-600/20 text-indigo-300 transition-colors">
           <svg class="w-3.5 h-3.5 text-indigo-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
           </svg>
@@ -126,6 +126,39 @@
           </svg>
           <span>Slideshow (12)</span>
         </button>
+      </div>
+    </div>
+
+    <!-- Refine Filters Panel (Expanded Feature Showcase) -->
+    <div class="px-3 py-2 bg-slate-900 border-t border-slate-800 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs">
+      <!-- Format Filter -->
+      <div class="flex items-center gap-1.5">
+        <span class="text-slate-400 font-medium">Format:</span>
+        <div class="flex items-center gap-1">
+          <span class="px-2 py-0.5 rounded text-[11px] font-medium bg-indigo-600 text-white shadow-xs">ALL</span>
+          <span class="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 hover:bg-slate-700">SVG</span>
+          <span class="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 hover:bg-slate-700">PNG</span>
+          <span class="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 hover:bg-slate-700">JPG</span>
+          <span class="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 hover:bg-slate-700">WEBP</span>
+        </div>
+      </div>
+
+      <!-- Aspect Ratio Filter -->
+      <div class="flex items-center gap-1.5">
+        <span class="text-slate-400 font-medium">Aspect Ratio:</span>
+        <div class="flex items-center gap-1">
+          <span class="px-2 py-0.5 rounded text-[11px] font-medium bg-indigo-600 text-white shadow-xs">ALL</span>
+          <span class="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 hover:bg-slate-700">16:9</span>
+          <span class="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 hover:bg-slate-700">4:3</span>
+          <span class="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 hover:bg-slate-700">1:1</span>
+        </div>
+      </div>
+
+      <!-- Minimum Resolution Slider -->
+      <div class="flex items-center gap-2">
+        <span class="text-slate-400 font-medium">Min Width:</span>
+        <input type="range" min="0" max="3840" step="100" value="0" readonly class="w-24 accent-indigo-500" />
+        <span class="font-mono text-[11px] text-slate-300">Any (0px)</span>
       </div>
     </div>
   </header>
