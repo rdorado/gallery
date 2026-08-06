@@ -77,7 +77,7 @@
         </svg>
         <input
           type="text"
-          placeholder="Search images by filename, folder, EXIF tags..."
+          placeholder="Search images by filename, folder, tags..."
           value=""
           readonly
           class="w-full pl-8 pr-12 py-1 bg-slate-800/80 border border-slate-700/80 rounded-lg text-xs text-slate-200 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500"
@@ -554,38 +554,39 @@
           </div>
         </div>
 
-        <!-- EXIF Camera Specs -->
-        <div class="space-y-2">
-          <div class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">EXIF Camera Details</div>
-          <div class="grid grid-cols-2 gap-2 text-xs">
-            <div class="bg-slate-950/60 p-2 rounded border border-slate-800">
-              <div class="text-[10px] text-slate-500">Camera Model</div>
-              <div class="font-medium text-slate-200 truncate mt-0.5">Sony α7R V</div>
-            </div>
-            <div class="bg-slate-950/60 p-2 rounded border border-slate-800">
-              <div class="text-[10px] text-slate-500">Lens</div>
-              <div class="font-medium text-slate-200 truncate mt-0.5">24-70mm f/2.8</div>
-            </div>
-            <div class="bg-slate-950/60 p-2 rounded border border-slate-800">
-              <div class="text-[10px] text-slate-500">Aperture & ISO</div>
-              <div class="font-medium font-mono text-slate-200 mt-0.5">f/2.8 • ISO 100</div>
-            </div>
-            <div class="bg-slate-950/60 p-2 rounded border border-slate-800">
-              <div class="text-[10px] text-slate-500">Shutter & Focal</div>
-              <div class="font-medium font-mono text-slate-200 mt-0.5">1/500s • 35mm</div>
-            </div>
+        <!-- Foldable Galleries Section -->
+        <div class="bg-slate-950/60 p-3 rounded-xl border border-slate-800/80 space-y-2">
+          <div class="font-semibold text-slate-200 flex items-center justify-between border-b border-slate-800 pb-1.5">
+            <span class="flex items-center gap-1.5">
+              <svg class="w-3.5 h-3.5 text-indigo-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
+              </svg>
+              <span>Galleries</span>
+              <span class="ml-1 px-1.5 py-0.2 text-[10px] rounded-full bg-indigo-500/20 text-indigo-400 font-mono">1</span>
+            </span>
+            <span class="text-[10px] text-indigo-400 font-medium cursor-pointer">+ Add</span>
           </div>
-        </div>
 
-        <!-- Color Swatches -->
-        <div class="space-y-2">
-          <div class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Dominant Color Palette</div>
-          <div class="flex h-8 rounded-lg overflow-hidden border border-slate-800 shadow-inner">
-            <div class="flex-1 bg-[#0f172a]" title="#0f172a"></div>
-            <div class="flex-1 bg-[#d97706]" title="#d97706"></div>
-            <div class="flex-1 bg-[#0284c7]" title="#0284c7"></div>
-            <div class="flex-1 bg-[#475569]" title="#475569"></div>
-            <div class="flex-1 bg-[#f59e0b]" title="#f59e0b"></div>
+          <!-- Currently assigned gallery -->
+          <div class="flex flex-wrap gap-1 pt-0.5">
+            <span class="bg-indigo-500/20 text-indigo-300 px-2 py-0.5 rounded-md text-[10px] font-medium border border-indigo-500/30 flex items-center gap-1">
+              Featured Highlights
+            </span>
+          </div>
+
+          <!-- Available galleries toggle selector -->
+          <div class="pt-2 border-t border-slate-800/80 space-y-1">
+            <div class="text-[10px] uppercase tracking-wider text-slate-500 font-bold mb-1">
+              Select Galleries to Add / Remove:
+            </div>
+            <div class="w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-[11px] bg-indigo-950/40 border border-indigo-700 text-indigo-300 font-medium">
+              <span class="truncate">Featured Highlights</span>
+              <svg class="w-3.5 h-3.5 text-indigo-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+            </div>
+            <div class="w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-[11px] bg-slate-900 border border-slate-800 text-slate-400 hover:bg-slate-800">
+              <span class="truncate">Portfolio Showcase</span>
+              <svg class="w-3 h-3 text-slate-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+            </div>
           </div>
         </div>
 
@@ -603,12 +604,6 @@
               #landscape
             </span>
           </div>
-        </div>
-
-        <!-- Description Note -->
-        <div class="space-y-2">
-          <div class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Notes & Annotations</div>
-          <textarea readonly class="w-full p-2 bg-slate-950/60 border border-slate-800 rounded-lg text-xs text-slate-300 resize-none h-16 focus:outline-none">Dramatic misty canyon landscape captured during golden hour in high dynamic range vector format.</textarea>
         </div>
 
       </div>
