@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1440" viewBox="0 0 1440 1440">
+  <defs>
+    <linearGradient id="g4" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#831843"/>
+      <stop offset="100%" stop-color="#F472B6"/>
+    </linearGradient>
+    <radialGradient id="r4" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#F472B6" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#831843" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="100%" height="100%" fill="url(#g4)"/>
+  <circle cx="720.0" cy="576.0" r="503.99999999999994" fill="url(#r4)"/>
+  <polygon points="288.0,1152.0 720.0,432.0 1152.0,1152.0" fill="#F472B6" opacity="0.2"/>
+  <polygon points="144.0,1296.0 503.99999999999994,720.0 864.0,1296.0" fill="#F472B6" opacity="0.3"/>
+  <text x="72.0" y="1324.8" font-family="system-ui, sans-serif" font-size="64.8" font-weight="bold" fill="#FFFFFF" opacity="0.9">Sakura Blossom</text>
+  <text x="72.0" y="1396.8" font-family="monospace" font-size="36.0" fill="#FFFFFF" opacity="0.6">1440 × 1440 • Portraits Collection</text>
+</svg>
