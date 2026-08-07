@@ -1,6 +1,7 @@
 import express from "express";
 import path from "path";
 import fs from "fs";
+import { getAllFolders, saveAllFolders, deleteFolderById } from "./src/db.js";
 
 export const app = express();
 const PORT = 3000;
@@ -39,6 +40,42 @@ app.use("/images", express.static(path.join(process.cwd(), "dist", "assets", "im
 // API health endpoint
 app.get("/api/health", (req, res) => {
   res.json({ status: "ok", app: "Gallery Electron App" });
+});
+
+// Folders persistence API endpoints (SQLite)
+app.get("/api/folders", async (req, res) => {
+  try {
+    const folders = await getAllFolders();
+    res.json({ success: true, folders });
+  } catch (err: any) {
+    console.error("Failed to get folders from SQLite:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post("/api/folders", async (req, res) => {
+  try {
+    const { folders } = req.body;
+    if (Array.isArray(folders)) {
+      await saveAllFolders(folders);
+      res.json({ success: true, folders });
+    } else {
+      res.status(400).json({ success: false, error: "Invalid folders array" });
+    }
+  } catch (err: any) {
+    console.error("Failed to save folders to SQLite:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.delete("/api/folders/:id", async (req, res) => {
+  try {
+    const folders = await deleteFolderById(req.params.id);
+    res.json({ success: true, folders });
+  } catch (err: any) {
+    console.error("Failed to delete folder from SQLite:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
 });
 
 // Window control API endpoints for Electron / Web
