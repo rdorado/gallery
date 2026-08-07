@@ -8,10 +8,9 @@
     "node": ">=18.0.0"
   },
   "scripts": {
-    "dev": "tsx server.ts",
-    "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
+    "dev": "esbuild src/main.ts --bundle --outfile=dist/bundle.js && tsx server.ts",
+    "build": "esbuild src/main.ts --bundle --outfile=dist/bundle.js && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
     "start": "node dist/server.cjs",
-    "preview": "vite preview",
     "clean": "rm -rf dist server.cjs",
     "package": "electron-forge package",
     "make": "electron-forge make",
@@ -33,7 +32,6 @@
     "electron": "28.3.3",
     "esbuild": "^0.24.2",
     "tsx": "^4.19.2",
-    "typescript": "~5.6.3",
-    "vite": "^5.4.11"
+    "typescript": "~5.6.3"
   }
 }

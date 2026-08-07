@@ -16,28 +16,25 @@ const distPath = (fs.existsSync(path.join(currentDir, "index.html")) && currentD
 
 app.use(express.json());
 
+// Serve static files from dist and root
+app.use(express.static(distPath));
+app.use(express.static(process.cwd()));
+
 // API health endpoint
 app.get("/api/health", (req, res) => {
   res.json({ status: "ok", app: "Electron TypeScript Hello World" });
 });
 
-async function startServer() {
-  const isProduction = process.env.NODE_ENV === "production";
-
-  if (!isProduction) {
-    const { createServer: createViteServer } = await import("vite");
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: "spa",
-    });
-    app.use(vite.middlewares);
+// Fallback to index.html
+app.get("*", (req, res) => {
+  if (fs.existsSync(path.join(distPath, "index.html"))) {
+    res.sendFile(path.join(distPath, "index.html"));
   } else {
-    app.use(express.static(distPath));
-    app.get("*", (req, res) => {
-      res.sendFile(path.join(distPath, "index.html"));
-    });
+    res.sendFile(path.join(process.cwd(), "index.html"));
   }
+});
 
+async function startServer() {
   app.listen(PORT, "0.0.0.0", async () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
 
