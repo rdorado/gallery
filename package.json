@@ -1,7 +1,7 @@
 {
-  "name": "react-example",
+  "name": "hello-world-electron",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "main": "dist/server.cjs",
   "engines": {
@@ -22,10 +22,8 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
-    "@google/genai": "0.2.0",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
-    "lucide-react": "^0.469.0",
     "motion": "^11.11.17",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
@@ -48,3 +46,4 @@
     "vite": "^5.4.11"
   }
 }
+

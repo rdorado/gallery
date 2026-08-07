@@ -1,6 +1,6 @@
 {
-  "name": "Gallery",
-  "description": "An Electron-inspired local folder image browser with folder navigation, grid/masonry views, EXIF metadata inspection, multi-select, and slideshow features.",
+  "name": "Electron TypeScript Hello World",
+  "description": "A minimal, modern Electron TypeScript application template with Express backend and Vite React frontend.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
