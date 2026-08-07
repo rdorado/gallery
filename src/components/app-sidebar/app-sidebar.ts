@@ -303,6 +303,7 @@ export class AppSidebar extends LitElement {
     this.selectedSubfolderId = null;
     this.activeView = 'folder';
     this.persistFolders();
+    this.dispatchSelectionEvent();
   }
 
   private toggleAddFolderInput() {
@@ -438,6 +439,35 @@ export class AppSidebar extends LitElement {
     return `http://localhost:3000${pathStr}`;
   }
 
+  private dispatchSelectionEvent() {
+    const selectedFolder = this.folders.find((f) => f.id === this.selectedFolderId);
+    let subfolderName: string | null = null;
+    if (this.selectedFolderId && this.selectedSubfolderId && selectedFolder) {
+      const sub = this.findSubfolderInTree(selectedFolder.subfolders || [], this.selectedSubfolderId);
+      if (sub) subfolderName = sub.name;
+    }
+
+    const detail = {
+      folderId: this.selectedFolderId,
+      subfolderId: this.selectedSubfolderId,
+      activeView: this.activeView,
+      folderName: selectedFolder ? selectedFolder.name : null,
+      subfolderName,
+      folder: selectedFolder || null,
+    };
+
+    const event = new CustomEvent('folder-selected', {
+      detail,
+      bubbles: true,
+      composed: true,
+    });
+
+    this.dispatchEvent(event);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(event);
+    }
+  }
+
   private async loadPersistedFolders() {
     try {
       const res = await fetch(this.getApiUrl('/api/folders'));
@@ -452,6 +482,8 @@ export class AppSidebar extends LitElement {
       }
     } catch (err) {
       console.warn('Could not load persisted folders from API:', err);
+    } finally {
+      this.dispatchSelectionEvent();
     }
   }
 
@@ -576,6 +608,7 @@ export class AppSidebar extends LitElement {
     this.selectedFolderId = id;
     this.selectedSubfolderId = null;
     this.activeView = 'folder';
+    this.dispatchSelectionEvent();
   }
 
   private selectSubfolder(folderId: string, subfolderId: string, e?: Event) {
@@ -585,6 +618,7 @@ export class AppSidebar extends LitElement {
     this.selectedFolderId = folderId;
     this.selectedSubfolderId = subfolderId;
     this.activeView = 'folder';
+    this.dispatchSelectionEvent();
   }
 
   private renderSubfolderTree(folderId: string, subfolders: SubfolderItem[], level = 1) {
@@ -887,6 +921,7 @@ export class AppSidebar extends LitElement {
                   this.activeView = 'all';
                   this.selectedFolderId = null;
                   this.selectedSubfolderId = null;
+                  this.dispatchSelectionEvent();
                 }}
                 class="w-full flex items-center justify-between px-2.5 py-1.5 text-xs rounded-md ${this.activeView === 'all'
                   ? 'bg-indigo-600/20 text-indigo-300 font-medium border border-indigo-500/30'
@@ -906,6 +941,7 @@ export class AppSidebar extends LitElement {
                   this.activeView = 'favorites';
                   this.selectedFolderId = null;
                   this.selectedSubfolderId = null;
+                  this.dispatchSelectionEvent();
                 }}
                 class="w-full flex items-center justify-between px-2.5 py-1.5 text-xs rounded-md ${this.activeView === 'favorites'
                   ? 'bg-indigo-600/20 text-indigo-300 font-medium border border-indigo-500/30'

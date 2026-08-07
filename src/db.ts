@@ -20,6 +20,63 @@ export interface FolderItem {
   subfolders?: SubfolderItem[];
 }
 
+export const DEFAULT_FOLDER_INFO_MAP: Record<string, SubfolderItem[]> = {
+  abstract: [
+    {
+      id: 'sf-1-1',
+      name: '3D Renders',
+      itemCount: 2,
+      expanded: true,
+      subfolders: [
+        { id: 'sf-1-1-1', name: 'Blender Models', itemCount: 1 },
+        { id: 'sf-1-1-2', name: 'Textures', itemCount: 1 },
+      ],
+    },
+    { id: 'sf-1-2', name: 'Wallpapers', itemCount: 2 },
+  ],
+  animals: [
+    { id: 'sf-2-1', name: 'Wildlife', itemCount: 2 },
+    { id: 'sf-2-2', name: 'Pets', itemCount: 1 },
+  ],
+  architecture: [
+    { id: 'sf-3-1', name: 'Exteriors', itemCount: 1 },
+    { id: 'sf-3-2', name: 'Interiors', itemCount: 1 },
+  ],
+  landscapes: [
+    { id: 'sf-4-1', name: 'Mountains', itemCount: 1 },
+    { id: 'sf-4-2', name: 'Oceans', itemCount: 1 },
+  ],
+  minimalist: [
+    { id: 'sf-5-1', name: 'Monochrome', itemCount: 1 },
+    { id: 'sf-5-2', name: 'Geometry', itemCount: 1 },
+  ],
+  portraits: [
+    { id: 'sf-6-1', name: 'Studio', itemCount: 1 },
+    { id: 'sf-6-2', name: 'Outdoor', itemCount: 1 },
+  ],
+};
+
+export function ensureFolderInfo(folder: FolderItem): FolderItem {
+  if (folder.subfolders && folder.subfolders.length > 0) {
+    return folder;
+  }
+  const nameKey = folder.name.toLowerCase().trim();
+  const matchedSubfolders = DEFAULT_FOLDER_INFO_MAP[nameKey];
+  if (matchedSubfolders) {
+    return {
+      ...folder,
+      subfolders: matchedSubfolders,
+    };
+  }
+  return {
+    ...folder,
+    subfolders: [
+      { id: `sf-${folder.id}-1`, name: 'Raw Exports', itemCount: 1 },
+      { id: `sf-${folder.id}-2`, name: 'Edited', itemCount: 1 },
+    ],
+  };
+}
+
 export const DEFAULT_FOLDERS: FolderItem[] = [
   {
     id: 'f-1',
@@ -127,16 +184,19 @@ export async function getAllFolders(
   const rows = await db.all('SELECT * FROM folders ORDER BY sort_order ASC');
   if (!rows || rows.length === 0) {
     await saveAllFolders(DEFAULT_FOLDERS, db);
-    return DEFAULT_FOLDERS;
+    return DEFAULT_FOLDERS.map(ensureFolderInfo);
   }
-  return rows.map((row: any) => ({
-    id: row.id,
-    name: row.name,
-    path: row.path || undefined,
-    itemCount: row.item_count,
-    expanded: Boolean(row.expanded),
-    subfolders: [],
-  }));
+  return rows.map((row: any) => {
+    const folder: FolderItem = {
+      id: row.id,
+      name: row.name,
+      path: row.path || undefined,
+      itemCount: row.item_count,
+      expanded: Boolean(row.expanded),
+      subfolders: [],
+    };
+    return ensureFolderInfo(folder);
+  });
 }
 
 export async function saveAllFolders(

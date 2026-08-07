@@ -117,4 +117,33 @@ describe('Server API Endpoints', () => {
       expect(checkRes.body.folders[0].id).toBe('p-2');
     });
   });
+
+  describe('Images Disk Reader API', () => {
+    it('GET /api/images should scan and return all images from disk', async () => {
+      const res = await request(app).get('/api/images');
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(Array.isArray(res.body.images)).toBe(true);
+      expect(res.body.count).toBeGreaterThan(0);
+      expect(res.body.images[0]).toHaveProperty('src');
+      expect(res.body.images[0]).toHaveProperty('name');
+      expect(res.body.images[0]).toHaveProperty('folderName');
+    });
+
+    it('GET /api/images?folder=Abstract should return images in Abstract folder', async () => {
+      const res = await request(app).get('/api/images?folder=Abstract');
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.images.length).toBeGreaterThan(0);
+      expect(res.body.images.every((img: any) => img.folderName.toLowerCase() === 'abstract')).toBe(true);
+    });
+
+    it('GET /api/images?folder=Abstract&subfolder=3D%20Renders should return images in subfolder', async () => {
+      const res = await request(app).get('/api/images?folder=Abstract&subfolder=3D%20Renders');
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.images.length).toBeGreaterThan(0);
+      expect(res.body.images.some((img: any) => img.name === 'neon_cyber_city.svg')).toBe(true);
+    });
+  });
 });

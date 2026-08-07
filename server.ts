@@ -78,6 +78,89 @@ app.delete("/api/folders/:id", async (req, res) => {
   }
 });
 
+// Images scanning API endpoint (Disk reader)
+const SUPPORTED_EXTS = new Set([".svg", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"]);
+
+function scanImagesFromDisk(targetFolder?: string, targetSubfolder?: string) {
+  const baseDir = path.join(process.cwd(), "src", "assets", "images");
+  const results: any[] = [];
+
+  if (!fs.existsSync(baseDir)) {
+    fs.mkdirSync(baseDir, { recursive: true });
+  }
+
+  if (targetFolder) {
+    const targetFolderDir = targetSubfolder
+      ? path.join(baseDir, targetFolder, targetSubfolder)
+      : path.join(baseDir, targetFolder);
+
+    if (!fs.existsSync(targetFolderDir)) {
+      fs.mkdirSync(targetFolderDir, { recursive: true });
+    }
+  }
+
+  function walk(currentDir: string, relativePathParts: string[]) {
+    if (!fs.existsSync(currentDir)) return;
+    const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+
+    for (const entry of entries) {
+      const fullPath = path.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath, [...relativePathParts, entry.name]);
+      } else if (entry.isFile()) {
+        const ext = path.extname(entry.name).toLowerCase();
+        if (SUPPORTED_EXTS.has(ext)) {
+          if (relativePathParts.length === 0 && (entry.name.includes("icon") || entry.name.includes("app_icon"))) {
+            continue;
+          }
+
+          const folderName = relativePathParts[0] || "General";
+          const subfolderName = relativePathParts[1] || undefined;
+          const relativeUrlPath = ["images", ...relativePathParts, entry.name].join("/");
+          const id = `img-${relativePathParts.join("-")}-${entry.name}`.replace(/[^a-zA-Z0-9-]/g, "_");
+
+          results.push({
+            id,
+            name: entry.name,
+            folderName,
+            subfolderName,
+            src: `/${relativeUrlPath}`,
+            dimensions: ext === ".svg" ? "Vector SVG" : "1920×1080",
+            format: ext.replace(".", "").toUpperCase(),
+            isFavorite: false,
+          });
+        }
+      }
+    }
+  }
+
+  walk(baseDir, []);
+
+  let filtered = results;
+  if (targetFolder) {
+    const tf = targetFolder.toLowerCase().trim();
+    filtered = filtered.filter((img) => img.folderName.toLowerCase().trim() === tf);
+  }
+  if (targetSubfolder) {
+    const tsf = targetSubfolder.toLowerCase().trim();
+    filtered = filtered.filter((img) => img.subfolderName && img.subfolderName.toLowerCase().trim() === tsf);
+  }
+
+  return filtered;
+}
+
+app.get("/api/images", (req, res) => {
+  try {
+    const folder = req.query.folder ? String(req.query.folder) : undefined;
+    const subfolder = req.query.subfolder ? String(req.query.subfolder) : undefined;
+    const images = scanImagesFromDisk(folder, subfolder);
+    res.json({ success: true, count: images.length, images });
+  } catch (err: any) {
+    console.error("Failed to read images from disk:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // Window control API endpoints for Electron / Web
 app.post("/api/window/minimize", async (req, res) => {
   if (process.versions.electron) {
