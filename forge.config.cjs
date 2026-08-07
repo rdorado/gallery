@@ -12,7 +12,13 @@ module.exports = {
     },
     {
       name: '@electron-forge/maker-deb',
-      config: {},
+      config: {
+        options: {
+          maintainer: 'Ruben Dorado <ruben.dorados@gmail.com>',
+          homepage: 'https://rubendorado.com',
+          icon: './icon.png'
+        }
+      },
     },
   ],
 };
