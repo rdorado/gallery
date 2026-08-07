@@ -8,6 +8,9 @@
   "engines": {
     "node": ">=18.0.0"
   },
+  "overrides": {
+    "@types/node": "^18.19.0"
+  },
   "scripts": {
     "dev": "esbuild src/main.ts --bundle --loader:.html=text --outfile=dist/bundle.js && esbuild src/preload.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/preload.cjs && node -e \"fs.mkdirSync('dist/assets/images', {recursive: true}); fs.cpSync('src/assets/images', 'dist/assets/images', {recursive: true}); fs.copyFileSync('src/style.css', 'dist/style.css'); fs.copyFileSync('index.html', 'dist/index.html'); if(fs.existsSync('icon.png')) fs.copyFileSync('icon.png', 'dist/icon.png')\" && tsx server.ts",
     "build": "esbuild src/main.ts --bundle --loader:.html=text --outfile=dist/bundle.js && esbuild src/preload.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/preload.cjs && node -e \"fs.mkdirSync('dist/assets/images', {recursive: true}); fs.cpSync('src/assets/images', 'dist/assets/images', {recursive: true}); fs.copyFileSync('src/style.css', 'dist/style.css'); fs.copyFileSync('index.html', 'dist/index.html'); if(fs.existsSync('icon.png')) fs.copyFileSync('icon.png', 'dist/icon.png')\" && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
