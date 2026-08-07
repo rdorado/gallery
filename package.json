@@ -8,8 +8,8 @@
     "node": ">=18.0.0"
   },
   "scripts": {
-    "dev": "esbuild src/main.ts --bundle --outfile=dist/bundle.js && tsx server.ts",
-    "build": "esbuild src/main.ts --bundle --outfile=dist/bundle.js && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
+    "dev": "esbuild src/main.ts --bundle --outfile=dist/bundle.js && node -e \"fs.copyFileSync('index.html', 'dist/index.html')\" && tsx server.ts",
+    "build": "esbuild src/main.ts --bundle --outfile=dist/bundle.js && node -e \"fs.copyFileSync('index.html', 'dist/index.html')\" && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
     "start": "node dist/server.cjs",
     "clean": "rm -rf dist server.cjs",
     "package": "electron-forge package",

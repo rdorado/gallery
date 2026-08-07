@@ -1,23 +1,37 @@
 import express from "express";
 import path from "path";
 import fs from "fs";
-import { fileURLToPath } from "url";
 
 const app = express();
 const PORT = 3000;
 
 const currentDir = typeof __dirname !== "undefined"
   ? __dirname
-  : path.dirname(fileURLToPath(import.meta.url));
+  : process.cwd();
 
-const distPath = (fs.existsSync(path.join(currentDir, "index.html")) && currentDir.endsWith("dist"))
-  ? currentDir
-  : path.join(process.cwd(), "dist");
+function getStaticPaths(): string {
+  const candidates = [
+    path.join(currentDir, "dist"),
+    currentDir,
+    path.join(process.cwd(), "dist"),
+    process.cwd(),
+    path.dirname(currentDir),
+  ];
+
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, "index.html"))) {
+      return dir;
+    }
+  }
+  return currentDir;
+}
+
+const staticDir = getStaticPaths();
 
 app.use(express.json());
 
-// Serve static files from dist and root
-app.use(express.static(distPath));
+// Serve static files from resolved staticDir and process.cwd()
+app.use(express.static(staticDir));
 app.use(express.static(process.cwd()));
 
 // API health endpoint
@@ -25,13 +39,17 @@ app.get("/api/health", (req, res) => {
   res.json({ status: "ok", app: "Electron TypeScript Hello World" });
 });
 
-// Fallback to index.html
+// Fallback to index.html with graceful checks
 app.get("*", (req, res) => {
-  if (fs.existsSync(path.join(distPath, "index.html"))) {
-    res.sendFile(path.join(distPath, "index.html"));
-  } else {
-    res.sendFile(path.join(process.cwd(), "index.html"));
+  const indexPath = path.join(staticDir, "index.html");
+  if (fs.existsSync(indexPath)) {
+    return res.sendFile(indexPath);
   }
+  const rootIndex = path.join(process.cwd(), "index.html");
+  if (fs.existsSync(rootIndex)) {
+    return res.sendFile(rootIndex);
+  }
+  res.status(404).send("index.html not found");
 });
 
 async function startServer() {
