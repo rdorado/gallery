@@ -1,6 +1,6 @@
 {
   "name": "Electron TypeScript Hello World",
-  "description": "A minimal, modern Electron TypeScript application template with Express backend and Vite React frontend.",
+  "description": "A minimal, modern Electron TypeScript application template with Express backend and Vite HTML/TypeScript frontend.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
