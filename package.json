@@ -8,8 +8,8 @@
     "node": ">=18.0.0"
   },
   "scripts": {
-    "dev": "esbuild src/main.ts --bundle --outfile=dist/bundle.js && node -e \"fs.copyFileSync('index.html', 'dist/index.html')\" && tsx server.ts",
-    "build": "esbuild src/main.ts --bundle --outfile=dist/bundle.js && node -e \"fs.copyFileSync('index.html', 'dist/index.html')\" && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
+    "dev": "esbuild src/main.ts --bundle --loader:.html=text --loader:.css=text --outfile=dist/bundle.js && node -e \"fs.mkdirSync('dist/design', {recursive: true}); fs.copyFileSync('design/style.css', 'dist/design/style.css'); fs.copyFileSync('index.html', 'dist/index.html')\" && tsx server.ts",
+    "build": "esbuild src/main.ts --bundle --loader:.html=text --loader:.css=text --outfile=dist/bundle.js && node -e \"fs.mkdirSync('dist/design', {recursive: true}); fs.copyFileSync('design/style.css', 'dist/design/style.css'); fs.copyFileSync('index.html', 'dist/index.html')\" && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
     "start": "node dist/server.cjs",
     "clean": "rm -rf dist server.cjs",
     "package": "electron-forge package",
@@ -22,7 +22,8 @@
   },
   "dependencies": {
     "dotenv": "^16.4.7",
-    "express": "^4.21.2"
+    "express": "^4.21.2",
+    "lit": "^3.3.3"
   },
   "devDependencies": {
     "@electron-forge/cli": "^7.11.2",

@@ -1,0 +1,17 @@
+<div class="flex flex-col h-screen w-screen overflow-hidden bg-slate-950 text-slate-100 font-sans">
+  <!-- Top Title Bar -->
+  <title-bar></title-bar>
+
+  <!-- Top Navigation & Toolbar -->
+  <top-navigation></top-navigation>
+
+  <!-- Main Workspace (Sidebar + Grid + Inspector) -->
+  <div class="flex-1 flex overflow-hidden relative">
+    <app-sidebar></app-sidebar>
+    <image-grid class="flex-1 min-w-0"></image-grid>
+    <image-inspector></image-inspector>
+  </div>
+
+  <!-- Bottom Status Bar / Footer -->
+  <app-footer></app-footer>
+</div>

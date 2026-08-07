@@ -33,6 +33,8 @@ app.use(express.json());
 // Serve static files from resolved staticDir and process.cwd()
 app.use(express.static(staticDir));
 app.use(express.static(process.cwd()));
+app.use("/images", express.static(path.join(process.cwd(), "design", "images")));
+app.use("/images", express.static(path.join(process.cwd(), "public", "images")));
 
 // API health endpoint
 app.get("/api/health", (req, res) => {
