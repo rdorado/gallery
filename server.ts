@@ -2,7 +2,7 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 
-const app = express();
+export const app = express();
 const PORT = 3000;
 
 const currentDir = typeof __dirname !== "undefined"
@@ -33,12 +33,82 @@ app.use(express.json());
 // Serve static files from resolved staticDir and process.cwd()
 app.use(express.static(staticDir));
 app.use(express.static(process.cwd()));
-app.use("/images", express.static(path.join(process.cwd(), "design", "images")));
-app.use("/images", express.static(path.join(process.cwd(), "public", "images")));
+app.use("/images", express.static(path.join(process.cwd(), "src", "assets", "images")));
+app.use("/images", express.static(path.join(process.cwd(), "dist", "assets", "images")));
 
 // API health endpoint
 app.get("/api/health", (req, res) => {
-  res.json({ status: "ok", app: "Electron TypeScript Hello World" });
+  res.json({ status: "ok", app: "Gallery Electron App" });
+});
+
+// Window control API endpoints for Electron / Web
+app.post("/api/window/minimize", async (req, res) => {
+  if (process.versions.electron) {
+    try {
+      const { BrowserWindow } = await import("electron");
+      const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+      if (win) {
+        win.minimize();
+        return res.json({ success: true, action: "minimize" });
+      }
+    } catch (err) {
+      console.error("Minimize error:", err);
+    }
+  }
+  return res.json({ success: true, action: "minimize", mode: "web" });
+});
+
+app.post("/api/window/maximize", async (req, res) => {
+  if (process.versions.electron) {
+    try {
+      const { BrowserWindow } = await import("electron");
+      const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+      if (win) {
+        if (win.isMaximized()) {
+          win.unmaximize();
+        } else {
+          win.maximize();
+        }
+        return res.json({ success: true, action: "maximize", isMaximized: win.isMaximized() });
+      }
+    } catch (err) {
+      console.error("Maximize error:", err);
+    }
+  }
+  return res.json({ success: true, action: "maximize", mode: "web" });
+});
+
+app.post("/api/window/close", async (req, res) => {
+  if (process.versions.electron) {
+    try {
+      const { BrowserWindow } = await import("electron");
+      const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+      if (win) {
+        win.close();
+        return res.json({ success: true, action: "close" });
+      }
+    } catch (err) {
+      console.error("Close error:", err);
+    }
+  }
+  return res.json({ success: true, action: "close", mode: "web" });
+});
+
+app.get("/api/window/status", async (req, res) => {
+  let isMaximized = false;
+  let isElectron = Boolean(process.versions.electron);
+  if (isElectron) {
+    try {
+      const { BrowserWindow } = await import("electron");
+      const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+      if (win) {
+        isMaximized = win.isMaximized();
+      }
+    } catch (err) {
+      console.error("Status error:", err);
+    }
+  }
+  return res.json({ isElectron, isMaximized });
 });
 
 // Fallback to index.html with graceful checks
@@ -60,22 +130,54 @@ async function startServer() {
 
     if (process.versions.electron) {
       try {
-        const { app: electronApp, BrowserWindow } = await import("electron");
+        const { app: electronApp, BrowserWindow, ipcMain } = await import("electron");
+
+        const preloadPath = path.join(staticDir, "preload.cjs");
 
         const createWindow = () => {
           const mainWindow = new BrowserWindow({
-            width: 1024,
-            height: 768,
-            title: "Hello World",
-            autoHideMenuBar: false,
+            width: 1280,
+            height: 800,
+            minWidth: 800,
+            minHeight: 600,
+            title: "Gallery — Electron Application",
+            frame: false, // frameless window for custom Electron title bar
+            autoHideMenuBar: true,
             webPreferences: {
               nodeIntegration: false,
               contextIsolation: true,
+              preload: fs.existsSync(preloadPath) ? preloadPath : undefined,
             },
           });
 
           mainWindow.loadURL(`http://localhost:${PORT}`);
         };
+
+        ipcMain.on("window-minimize", (event) => {
+          const win = BrowserWindow.fromWebContents(event.sender);
+          win?.minimize();
+        });
+
+        ipcMain.on("window-maximize", (event) => {
+          const win = BrowserWindow.fromWebContents(event.sender);
+          if (win) {
+            if (win.isMaximized()) {
+              win.unmaximize();
+            } else {
+              win.maximize();
+            }
+          }
+        });
+
+        ipcMain.on("window-close", (event) => {
+          const win = BrowserWindow.fromWebContents(event.sender);
+          win?.close();
+        });
+
+        ipcMain.handle("window-is-maximized", (event) => {
+          const win = BrowserWindow.fromWebContents(event.sender);
+          return win?.isMaximized() ?? false;
+        });
 
         if (electronApp.isReady()) {
           createWindow();
@@ -102,5 +204,7 @@ async function startServer() {
   });
 }
 
-startServer();
+if (process.env.NODE_ENV !== "test") {
+  startServer();
+}
 
