@@ -1,5 +1,6 @@
 {
   "name": "hello-world-electron",
+  "description": "Gallery is a lightweight, Electron-inspired local media browser designed for viewing, inspecting, and organizing local image collections with high performance and desktop ergonomics.",
   "private": true,
   "version": "1.0.0",
   "type": "module",
@@ -28,6 +29,7 @@
   },
   "devDependencies": {
     "@electron-forge/cli": "^7.11.2",
+    "@electron-forge/maker-deb": "^7.11.2",
     "@electron-forge/maker-zip": "^7.11.2",
     "@types/express": "^4.17.21",
     "@types/node": "^18.19.0",

@@ -1,6 +1,6 @@
 {
-  "name": "Electron TypeScript Hello World",
-  "description": "A minimal, modern Electron TypeScript application template with Express backend and Vanilla HTML/TypeScript frontend.",
+  "name": "Gallery",
+  "description": "Gallery is a lightweight, Electron-inspired local media browser designed for viewing, inspecting, and organizing local image collections with high performance and desktop ergonomics.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
