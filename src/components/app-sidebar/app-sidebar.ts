@@ -1,5 +1,5 @@
 import { LitElement, html, nothing } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, state, property } from 'lit/decorators.js';
 
 export interface SubfolderItem {
   id: string;
@@ -29,89 +29,19 @@ export interface GalleryItemCategory {
 @customElement('app-sidebar')
 export class AppSidebar extends LitElement {
   @state()
-  private folders: FolderItem[] = [
-    {
-      id: 'f-1',
-      name: 'Abstract',
-      path: '/library/abstract',
-      itemCount: 4,
-      expanded: true,
-      subfolders: [
-        {
-          id: 'sf-1-1',
-          name: '3D Renders',
-          itemCount: 2,
-          expanded: true,
-          subfolders: [
-            { id: 'sf-1-1-1', name: 'Blender Models', itemCount: 1 },
-            { id: 'sf-1-1-2', name: 'Textures', itemCount: 1 },
-          ],
-        },
-        { id: 'sf-1-2', name: 'Wallpapers', itemCount: 2 },
-      ],
-    },
-    {
-      id: 'f-2',
-      name: 'Animals',
-      path: '/library/animals',
-      itemCount: 3,
-      expanded: false,
-      subfolders: [
-        { id: 'sf-2-1', name: 'Wildlife', itemCount: 2 },
-        { id: 'sf-2-2', name: 'Pets', itemCount: 1 },
-      ],
-    },
-    {
-      id: 'f-3',
-      name: 'Architecture',
-      path: '/library/architecture',
-      itemCount: 2,
-      expanded: false,
-      subfolders: [
-        { id: 'sf-3-1', name: 'Exteriors', itemCount: 1 },
-        { id: 'sf-3-2', name: 'Interiors', itemCount: 1 },
-      ],
-    },
-    {
-      id: 'f-4',
-      name: 'Landscapes',
-      path: '/library/landscapes',
-      itemCount: 2,
-      expanded: false,
-      subfolders: [
-        { id: 'sf-4-1', name: 'Mountains', itemCount: 1 },
-        { id: 'sf-4-2', name: 'Oceans', itemCount: 1 },
-      ],
-    },
-    {
-      id: 'f-5',
-      name: 'Minimalist',
-      path: '/library/minimalist',
-      itemCount: 2,
-      expanded: false,
-      subfolders: [
-        { id: 'sf-5-1', name: 'Monochrome', itemCount: 1 },
-        { id: 'sf-5-2', name: 'Geometry', itemCount: 1 },
-      ],
-    },
-    {
-      id: 'f-6',
-      name: 'Portraits',
-      path: '/library/portraits',
-      itemCount: 2,
-      expanded: false,
-      subfolders: [
-        { id: 'sf-6-1', name: 'Studio', itemCount: 1 },
-        { id: 'sf-6-2', name: 'Outdoor', itemCount: 1 },
-      ],
-    },
-  ];
+  private folders: FolderItem[] = [];
 
   @state()
-  private selectedFolderId: string | null = 'f-1';
+  private selectedFolderId: string | null = null;
 
   @state()
   private selectedSubfolderId: string | null = null;
+
+  @state()
+  private selectedGalleryId: string | null = null;
+
+  @state()
+  private selectedGalleryName: string | null = null;
 
   @state()
   private isAddingFolder: boolean = false;
@@ -120,13 +50,30 @@ export class AppSidebar extends LitElement {
   private newFolderName: string = '';
 
   @state()
-  private galleries: GalleryItemCategory[] = [
-    { id: 'g-1', name: 'Featured Highlights', itemCount: 3, colorClass: 'text-emerald-400' },
-    { id: 'g-2', name: 'Portfolio Showcase', itemCount: 3, colorClass: 'text-purple-400' },
+  private isAddingGallery: boolean = false;
+
+  @state()
+  private newGalleryName: string = '';
+
+  @state()
+  private editingGalleryId: string | null = null;
+
+  @state()
+  private editingGalleryName: string = '';
+
+  @property({ type: Array })
+  public galleries: GalleryItemCategory[] = [
+    { id: 'gal-1', name: 'Featured Highlights', itemCount: 6, colorClass: 'text-indigo-400' },
+    { id: 'gal-2', name: 'Cyberpunk Collection', itemCount: 4, colorClass: 'text-cyan-400' },
+    { id: 'gal-3', name: 'Architectural Gems', itemCount: 8, colorClass: 'text-amber-400' },
+    { id: 'gal-4', name: 'Fine Art Portfolio', itemCount: 2, colorClass: 'text-rose-400' },
   ];
 
   @state()
-  private activeView: 'all' | 'favorites' | 'folder' = 'folder';
+  private favoriteCount: number = 0;
+
+  @state()
+  private activeView: 'all' | 'favorites' | 'folder' | 'gallery' = 'folder';
 
   protected createRenderRoot() {
     return this;
@@ -187,12 +134,102 @@ export class AppSidebar extends LitElement {
     };
   }
 
-  private handleFolderSelected(e: Event) {
+  private async handleFolderSelected(e: Event) {
     const input = e.target as HTMLInputElement;
     if (input.files && input.files.length > 0) {
-      const { folderName, subfolders, rootDirectFilesCount } = this.parseFilesToRecursiveSubfolders(input.files);
+      const filesArr = Array.from(input.files);
+      const { folderName, subfolders, rootDirectFilesCount } = this.parseFilesToRecursiveSubfolders(filesArr);
+      
+      const supportedExts = ['.svg', '.jpg', '.jpeg', '.jfif', '.png', '.webp', '.gif', '.avif'];
+      const imageFiles = filesArr.filter((file) => {
+        const ext = file.name.substring(file.name.lastIndexOf('.')).toLowerCase();
+        return supportedExts.includes(ext);
+      });
+
       this.addFolderFromPathOrName(folderName, `/local/${folderName}`, subfolders, rootDirectFilesCount);
       input.value = '';
+
+      if (imageFiles.length > 0) {
+        const clientImages: any[] = [];
+        const payloadFiles: any[] = [];
+
+        for (const file of imageFiles) {
+          const relativePath = (file as any).webkitRelativePath || file.name;
+          const parts = relativePath.split('/').filter(Boolean);
+          const fName = parts.length > 1 ? parts[0] : folderName;
+          const sfName = parts.length > 2 ? parts[1] : '';
+          const fileName = parts[parts.length - 1];
+
+          let dataUrl = '';
+          try {
+            dataUrl = await new Promise<string>((resolve) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve((reader.result as string) || '');
+              reader.onerror = () => resolve('');
+              reader.readAsDataURL(file);
+            });
+          } catch (err) {
+            // ignore error
+          }
+
+          if (dataUrl) {
+            payloadFiles.push({
+              name: fileName,
+              data: dataUrl,
+              subfolder: sfName,
+            });
+          }
+
+          let objectUrl = '';
+          if (typeof URL !== 'undefined' && URL.createObjectURL) {
+            try {
+              objectUrl = URL.createObjectURL(file);
+            } catch (e) {
+              // ignore
+            }
+          }
+
+          const ext = fileName.substring(fileName.lastIndexOf('.')).toLowerCase();
+          const id = `img-${fName}-${sfName}-${fileName}`.replace(/[^a-zA-Z0-9-]/g, '_');
+
+          clientImages.push({
+            id,
+            name: fileName,
+            folderName: fName,
+            subfolderName: sfName || undefined,
+            src: objectUrl || dataUrl || `/images/${fName}/${sfName ? sfName + '/' : ''}${fileName}`,
+            dimensions: ext === '.svg' ? 'Vector SVG' : '1920×1080',
+            format: ext.replace('.', '').toUpperCase(),
+            isFavorite: false,
+          });
+        }
+
+        this.dispatchFolderSelectedWithImages(folderName, clientImages);
+      }
+    }
+  }
+
+  private dispatchFolderSelectedWithImages(folderName: string, images: any[]) {
+    const selectedFolder = this.folders.find((f) => f.name.toLowerCase() === folderName.toLowerCase());
+    const detail = {
+      folderId: selectedFolder ? selectedFolder.id : null,
+      subfolderId: null,
+      activeView: 'folder',
+      folderName,
+      subfolderName: null,
+      folder: selectedFolder || null,
+      images,
+    };
+
+    const event = new CustomEvent('folder-selected', {
+      detail,
+      bubbles: true,
+      composed: true,
+    });
+
+    this.dispatchEvent(event);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(event);
     }
   }
 
@@ -272,22 +309,19 @@ export class AppSidebar extends LitElement {
     if (existing) {
       this.selectedFolderId = existing.id;
       this.selectedSubfolderId = null;
+      this.selectedGalleryId = null;
+      this.selectedGalleryName = null;
       this.activeView = 'folder';
       return;
     }
 
     const defaultSubfolders: SubfolderItem[] = customSubfolders !== undefined
       ? customSubfolders
-      : [
-          { id: `sf-${Date.now()}-1`, name: 'Raw Exports', itemCount: 1 },
-          { id: `sf-${Date.now()}-2`, name: 'Edited', itemCount: 1 },
-        ];
+      : [];
 
     const folderItemCount = directItemCount !== undefined
       ? directItemCount
-      : (customSubfolders !== undefined
-          ? 0
-          : defaultSubfolders.reduce((sum, sf) => sum + (sf.itemCount || 1), 0));
+      : 0;
 
     const newFolder: FolderItem = {
       id: `f-${Date.now()}`,
@@ -301,6 +335,8 @@ export class AppSidebar extends LitElement {
     this.folders = [...this.folders, newFolder];
     this.selectedFolderId = newFolder.id;
     this.selectedSubfolderId = null;
+    this.selectedGalleryId = null;
+    this.selectedGalleryName = null;
     this.activeView = 'folder';
     this.persistFolders();
     this.dispatchSelectionEvent();
@@ -336,6 +372,145 @@ export class AppSidebar extends LitElement {
     this.addFolderFromPathOrName(trimmed);
     this.newFolderName = '';
     this.isAddingFolder = false;
+  }
+
+  private toggleAddGalleryInput() {
+    this.isAddingGallery = !this.isAddingGallery;
+    this.newGalleryName = '';
+    if (this.isAddingGallery) {
+      setTimeout(() => {
+        const input = this.querySelector('#new-gallery-input') as HTMLInputElement;
+        input?.focus();
+      }, 50);
+    }
+  }
+
+  private handleNewGalleryKeyDown(e: KeyboardEvent) {
+    if (e.key === 'Enter') {
+      this.saveNewGallery();
+    } else if (e.key === 'Escape') {
+      this.isAddingGallery = false;
+      this.newGalleryName = '';
+    }
+  }
+
+  private saveNewGallery() {
+    const trimmed = this.newGalleryName.trim();
+    if (!trimmed) {
+      this.isAddingGallery = false;
+      return;
+    }
+
+    const colors = ['text-indigo-400', 'text-cyan-400', 'text-amber-400', 'text-purple-400', 'text-emerald-400', 'text-rose-400'];
+    const chosenColor = colors[this.galleries.length % colors.length];
+
+    const newGallery: GalleryItemCategory = {
+      id: `gal-${Date.now()}`,
+      name: trimmed,
+      itemCount: 0,
+      colorClass: chosenColor,
+    };
+
+    this.galleries = [...this.galleries, newGallery];
+    this.newGalleryName = '';
+    this.isAddingGallery = false;
+
+    this.persistGalleries();
+    this.showNotification(`Created gallery "${trimmed}"`);
+
+    this.dispatchEvent(
+      new CustomEvent('gallery-created', {
+        detail: { gallery: newGallery },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  private startEditingGallery(gallery: GalleryItemCategory, e?: Event) {
+    if (e) {
+      e.stopPropagation();
+    }
+    this.editingGalleryId = gallery.id;
+    this.editingGalleryName = gallery.name;
+    setTimeout(() => {
+      const input = this.querySelector(`#edit-gallery-input-${gallery.id}`) as HTMLInputElement;
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    }, 50);
+  }
+
+  private cancelEditingGallery = () => {
+    this.editingGalleryId = null;
+    this.editingGalleryName = '';
+  };
+
+  private handleEditGalleryKeyDown(e: KeyboardEvent, galleryId: string) {
+    if (e.key === 'Enter') {
+      this.saveEditedGallery(galleryId);
+    } else if (e.key === 'Escape') {
+      this.cancelEditingGallery();
+    }
+  }
+
+  private saveEditedGallery(galleryId: string) {
+    const trimmed = this.editingGalleryName.trim();
+    const target = this.galleries.find((g) => g.id === galleryId);
+    if (!target || !trimmed) {
+      this.cancelEditingGallery();
+      return;
+    }
+
+    const oldName = target.name;
+    if (oldName !== trimmed) {
+      this.galleries = this.galleries.map((g) =>
+        g.id === galleryId ? { ...g, name: trimmed } : g
+      );
+      this.persistGalleries();
+      this.showNotification(`Renamed gallery to "${trimmed}"`);
+
+      this.dispatchEvent(
+        new CustomEvent('gallery-updated', {
+          detail: { galleryId, oldName, newName: trimmed },
+          bubbles: true,
+          composed: true,
+        })
+      );
+    }
+
+    this.cancelEditingGallery();
+  }
+
+  private deleteGallery(id: string, e?: Event) {
+    if (e) {
+      e.stopPropagation();
+    }
+    const targetGallery = this.galleries.find((g) => g.id === id);
+    if (!targetGallery) return;
+
+    const previousGalleries = [...this.galleries];
+    this.galleries = this.galleries.filter((g) => g.id !== id);
+
+    if (this.editingGalleryId === id) {
+      this.cancelEditingGallery();
+    }
+
+    this.showNotification(`Removed gallery "${targetGallery.name}"`, () => {
+      this.galleries = previousGalleries;
+      this.persistGalleries();
+    });
+
+    this.persistGalleries();
+
+    this.dispatchEvent(
+      new CustomEvent('gallery-deleted', {
+        detail: { galleryId: id, galleryName: targetGallery.name },
+        bubbles: true,
+        composed: true,
+      })
+    );
   }
 
   private toggleFolderExpand(id: string, e?: Event) {
@@ -426,10 +601,135 @@ export class AppSidebar extends LitElement {
     this.contextMenu = null;
   };
 
+  public galleriesLoadingPromise: Promise<void> | null = null;
+
   connectedCallback() {
     super.connectedCallback();
     window.addEventListener('click', this.closeContextMenu);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('images-updated', this.handleImagesUpdated as EventListener);
+      window.addEventListener('toggle-favorite', this.handleToggleFavoriteEvent as EventListener);
+      window.addEventListener('image-galleries-updated', this.handleImageGalleriesUpdated as EventListener);
+    }
     this.loadPersistedFolders();
+    this.galleriesLoadingPromise = this.loadPersistedGalleries();
+    this.loadFavoriteCount();
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    window.removeEventListener('click', this.closeContextMenu);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('images-updated', this.handleImagesUpdated as EventListener);
+      window.removeEventListener('toggle-favorite', this.handleToggleFavoriteEvent as EventListener);
+      window.removeEventListener('image-galleries-updated', this.handleImageGalleriesUpdated as EventListener);
+    }
+  }
+
+  private handleImageGalleriesUpdated = (e: CustomEvent) => {
+    if (e.detail) {
+      const { addedGalleries = [], removedGalleries = [] } = e.detail;
+      if (this.galleries && Array.isArray(this.galleries)) {
+        this.galleries = this.galleries.map((g) => {
+          let count = g.itemCount || 0;
+          if (
+            addedGalleries.some(
+              (ag: string) => ag.toLowerCase() === g.name.toLowerCase() || ag === g.id
+            )
+          ) {
+            count += 1;
+          }
+          if (
+            removedGalleries.some(
+              (rg: string) => rg.toLowerCase() === g.name.toLowerCase() || rg === g.id
+            )
+          ) {
+            count = Math.max(0, count - 1);
+          }
+          return { ...g, itemCount: count };
+        });
+        this.requestUpdate();
+      }
+    }
+    this.loadPersistedGalleries();
+  };
+
+  private handleToggleFavoriteEvent = () => {
+    this.loadFavoriteCount();
+  };
+
+  private async loadFavoriteCount() {
+    try {
+      const origin = typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null' && window.location.origin !== 'about:blank' ? window.location.origin : 'http://localhost:3000';
+      const res = await fetch(`${origin}/api/favorites`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success && Array.isArray(data.favoriteIds)) {
+          this.favoriteCount = data.favoriteIds.length;
+          this.requestUpdate();
+        }
+      }
+    } catch (err) {}
+  }
+
+  private handleImagesUpdated = (e: CustomEvent) => {
+    if (e.detail && Array.isArray(e.detail.images)) {
+      this.updateFolderCountsFromImages(e.detail.images);
+      this.favoriteCount = e.detail.images.filter((i: any) => i.isFavorite).length;
+    }
+  };
+
+  public updateFolderCountsFromImages(images: any[]) {
+    if (!Array.isArray(images)) return;
+
+    this.folders = this.folders.map((folder) => {
+      const folderNameLower = folder.name.toLowerCase().trim();
+
+      const folderImages = images.filter((img) => {
+        if (!img) return false;
+        const imgFolder = (img.folderName || '').toLowerCase().trim();
+        return imgFolder === folderNameLower || img.folderId === folder.id;
+      });
+
+      let updatedSubfolders: SubfolderItem[] | undefined = undefined;
+      if (folder.subfolders && folder.subfolders.length > 0) {
+        updatedSubfolders = this.updateSubfolderCountsRecursively(folder.subfolders, folderNameLower, folderImages);
+      }
+
+      return {
+        ...folder,
+        itemCount: folderImages.length,
+        subfolders: updatedSubfolders,
+      };
+    });
+
+    this.persistFolders();
+  }
+
+  private updateSubfolderCountsRecursively(
+    subfolders: SubfolderItem[],
+    folderNameLower: string,
+    folderImages: any[]
+  ): SubfolderItem[] {
+    return subfolders.map((sf) => {
+      const sfNameLower = sf.name.toLowerCase().trim();
+
+      const sfImages = folderImages.filter((img) => {
+        const imgSub = (img.subfolderName || '').toLowerCase().trim();
+        return imgSub === sfNameLower || img.subfolderId === sf.id;
+      });
+
+      let childSubfolders: SubfolderItem[] | undefined = undefined;
+      if (sf.subfolders && sf.subfolders.length > 0) {
+        childSubfolders = this.updateSubfolderCountsRecursively(sf.subfolders, folderNameLower, folderImages);
+      }
+
+      return {
+        ...sf,
+        itemCount: sfImages.length,
+        subfolders: childSubfolders,
+      };
+    });
   }
 
   private getApiUrl(pathStr: string): string {
@@ -450,6 +750,8 @@ export class AppSidebar extends LitElement {
     const detail = {
       folderId: this.selectedFolderId,
       subfolderId: this.selectedSubfolderId,
+      galleryId: this.selectedGalleryId,
+      galleryName: this.selectedGalleryName,
       activeView: this.activeView,
       folderName: selectedFolder ? selectedFolder.name : null,
       subfolderName,
@@ -480,6 +782,18 @@ export class AppSidebar extends LitElement {
           }
         }
       }
+
+      try {
+        const imgRes = await fetch(this.getApiUrl('/api/images'));
+        if (imgRes && imgRes.ok) {
+          const imgData = await imgRes.json();
+          if (imgData.success && Array.isArray(imgData.images)) {
+            this.updateFolderCountsFromImages(imgData.images);
+          }
+        }
+      } catch (imgErr) {
+        // Ignore image fetch errors during folder loading
+      }
     } catch (err) {
       console.warn('Could not load persisted folders from API:', err);
     } finally {
@@ -499,9 +813,32 @@ export class AppSidebar extends LitElement {
     }
   }
 
-  disconnectedCallback() {
-    super.disconnectedCallback();
-    window.removeEventListener('click', this.closeContextMenu);
+  private async loadPersistedGalleries() {
+    try {
+      const res = await fetch(this.getApiUrl('/api/galleries'));
+      const contentType = res.headers ? res.headers.get('content-type') : null;
+      if (res.ok && (!contentType || contentType.includes('application/json'))) {
+        const data = await res.json();
+        if (data.success && Array.isArray(data.galleries)) {
+          this.galleries = data.galleries;
+          this.requestUpdate();
+        }
+      }
+    } catch (err) {
+      console.warn('Could not load persisted galleries from API:', err);
+    }
+  }
+
+  private async persistGalleries() {
+    try {
+      await fetch(this.getApiUrl('/api/galleries'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ galleries: this.galleries }),
+      });
+    } catch (err) {
+      console.warn('Failed to persist galleries to SQLite API:', err);
+    }
   }
 
   private deleteFolder(id: string, e?: Event) {
@@ -604,9 +941,23 @@ export class AppSidebar extends LitElement {
     return { updated, removed };
   }
 
+  private selectGallery(id: string) {
+    const target = this.galleries.find((g) => g.id === id);
+    if (!target) return;
+
+    this.selectedGalleryId = id;
+    this.selectedGalleryName = target.name;
+    this.selectedFolderId = null;
+    this.selectedSubfolderId = null;
+    this.activeView = 'gallery';
+    this.dispatchSelectionEvent();
+  }
+
   private selectFolder(id: string) {
     this.selectedFolderId = id;
     this.selectedSubfolderId = null;
+    this.selectedGalleryId = null;
+    this.selectedGalleryName = null;
     this.activeView = 'folder';
     this.dispatchSelectionEvent();
   }
@@ -617,6 +968,8 @@ export class AppSidebar extends LitElement {
     }
     this.selectedFolderId = folderId;
     this.selectedSubfolderId = subfolderId;
+    this.selectedGalleryId = null;
+    this.selectedGalleryName = null;
     this.activeView = 'folder';
     this.dispatchSelectionEvent();
   }
@@ -877,38 +1230,147 @@ export class AppSidebar extends LitElement {
           <div>
             <div class="flex items-center justify-between px-2 mb-1">
               <span class="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Galleries</span>
-              <button class="text-[10px] text-indigo-400 hover:underline flex items-center gap-0.5">
+              <button
+                id="add-gallery-btn"
+                @click=${this.toggleAddGalleryInput}
+                class="text-[10px] text-indigo-400 hover:text-indigo-300 hover:underline flex items-center gap-0.5"
+                title="New Gallery"
+              >
                 <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
                 New
               </button>
             </div>
-            <div class="space-y-0.5">
-              ${this.galleries.map(
-                (gallery) => html`
-                  <button class="w-full flex items-center justify-between px-2.5 py-1.5 text-xs rounded-md text-slate-300 hover:bg-slate-800 transition-colors">
-                    <div class="flex items-center gap-2 min-w-0 pr-1">
-                      <svg class="w-4 h-4 ${gallery.colorClass} shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+
+            <!-- Inline New Gallery Creator -->
+            ${this.isAddingGallery
+              ? html`
+                  <div class="mb-2 px-1">
+                    <div class="flex items-center gap-1.5 p-1.5 rounded-md bg-slate-950 border border-indigo-500/80 shadow-sm">
+                      <svg class="w-4 h-4 text-indigo-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
                       </svg>
-                      <span class="truncate">${gallery.name}</span>
+                      <input
+                        id="new-gallery-input"
+                        type="text"
+                        .value=${this.newGalleryName}
+                        @input=${(e: Event) => (this.newGalleryName = (e.target as HTMLInputElement).value)}
+                        @keydown=${this.handleNewGalleryKeyDown}
+                        placeholder="Gallery name..."
+                        class="w-full bg-transparent text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
+                      />
+                      <button
+                        id="confirm-new-gallery-btn"
+                        @click=${this.saveNewGallery}
+                        class="p-0.5 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/20 rounded"
+                        title="Create Gallery"
+                      >
+                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
+                        </svg>
+                      </button>
+                      <button
+                        id="cancel-new-gallery-btn"
+                        @click=${this.toggleAddGalleryInput}
+                        class="p-0.5 text-slate-400 hover:text-rose-400 hover:bg-rose-500/20 rounded"
+                        title="Cancel"
+                      >
+                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                      </button>
                     </div>
-                    <span class="text-[10px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-400 font-mono">${gallery.itemCount}</span>
-                  </button>
+                  </div>
                 `
-              )}
-            </div>
-          </div>
+              : ''}
 
-          <!-- Filter Tags -->
-          <div>
-            <div class="text-[10px] font-semibold text-slate-400 uppercase px-2 mb-1.5 tracking-wider">Tags</div>
-            <div class="flex flex-wrap gap-1 px-1">
-              <span class="px-2 py-0.5 text-[10px] rounded-full bg-slate-800 text-slate-300 border border-slate-700/60 cursor-pointer hover:border-indigo-500">#cyberpunk</span>
-              <span class="px-2 py-0.5 text-[10px] rounded-full bg-slate-800 text-slate-300 border border-slate-700/60 cursor-pointer hover:border-indigo-500">#neon</span>
-              <span class="px-2 py-0.5 text-[10px] rounded-full bg-slate-800 text-slate-300 border border-slate-700/60 cursor-pointer hover:border-indigo-500">#nature</span>
-              <span class="px-2 py-0.5 text-[10px] rounded-full bg-slate-800 text-slate-300 border border-slate-700/60 cursor-pointer hover:border-indigo-500">#sunset</span>
-              <span class="px-2 py-0.5 text-[10px] rounded-full bg-slate-800 text-slate-300 border border-slate-700/60 cursor-pointer hover:border-indigo-500">#minimal</span>
-              <span class="px-2 py-0.5 text-[10px] rounded-full bg-slate-800 text-slate-300 border border-slate-700/60 cursor-pointer hover:border-indigo-500">#architecture</span>
+            <div class="space-y-0.5" id="galleries-list">
+              ${(this.galleries || []).map((gallery) =>
+                this.editingGalleryId === gallery.id
+                  ? html`
+                      <div class="mb-1 px-1">
+                        <div class="flex items-center gap-1.5 p-1 rounded-md bg-slate-950 border border-indigo-500/80 shadow-sm">
+                          <svg class="w-4 h-4 ${gallery.colorClass || 'text-indigo-400'} shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
+                          </svg>
+                          <input
+                            id="edit-gallery-input-${gallery.id}"
+                            type="text"
+                            .value=${this.editingGalleryName}
+                            @input=${(e: Event) => (this.editingGalleryName = (e.target as HTMLInputElement).value)}
+                            @keydown=${(e: KeyboardEvent) => this.handleEditGalleryKeyDown(e, gallery.id)}
+                            class="w-full bg-transparent text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
+                          />
+                          <button
+                            id="save-edit-gallery-btn-${gallery.id}"
+                            @click=${() => this.saveEditedGallery(gallery.id)}
+                            class="p-0.5 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/20 rounded"
+                            title="Save Name"
+                          >
+                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
+                            </svg>
+                          </button>
+                          <button
+                            id="cancel-edit-gallery-btn-${gallery.id}"
+                            @click=${this.cancelEditingGallery}
+                            class="p-0.5 text-slate-400 hover:text-rose-400 hover:bg-rose-500/20 rounded"
+                            title="Cancel"
+                          >
+                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+                            </svg>
+                          </button>
+                        </div>
+                      </div>
+                    `
+                  : (() => {
+                      const isSelected =
+                        this.activeView === 'gallery' &&
+                        (this.selectedGalleryId === gallery.id || this.selectedGalleryName === gallery.name);
+
+                      return html`
+                        <div
+                          id="gallery-item-${gallery.id}"
+                          @click=${() => this.selectGallery(gallery.id)}
+                          class="gallery-row group relative w-full flex items-center justify-between px-2.5 py-1.5 text-xs rounded-md cursor-pointer transition-all duration-150 ${isSelected
+                            ? 'is-selected bg-indigo-600/25 text-indigo-200 font-medium border-l-2 border-indigo-500 pl-2'
+                            : 'text-slate-300 hover:bg-slate-800/80 hover:text-slate-100'}"
+                        >
+                          <div class="flex items-center gap-2 min-w-0 pr-1 flex-1">
+                            <svg class="w-4 h-4 ${gallery.colorClass || 'text-indigo-400'} shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
+                            </svg>
+                            <span class="truncate" id="gallery-name-${gallery.id}">${gallery.name}</span>
+                          </div>
+                          <div class="flex items-center gap-1 shrink-0">
+                            <span class="text-[10px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-400 font-mono">${gallery.itemCount}</span>
+                            <div class="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                              <button
+                                id="edit-gallery-btn-${gallery.id}"
+                                @click=${(e: Event) => this.startEditingGallery(gallery, e)}
+                                class="p-0.5 text-slate-400 hover:text-indigo-300 hover:bg-slate-700/60 rounded transition-colors"
+                                title="Rename Gallery"
+                              >
+                                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 012.828 0L19.8 4.6a2 2 0 010 2.828l-8.486 8.485M7 17h.01" />
+                                </svg>
+                              </button>
+                              <button
+                                id="delete-gallery-btn-${gallery.id}"
+                                @click=${(e: Event) => this.deleteGallery(gallery.id, e)}
+                                class="p-0.5 text-slate-400 hover:text-rose-400 hover:bg-rose-500/20 rounded transition-colors"
+                                title="Delete Gallery"
+                              >
+                                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                </svg>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      `;
+                    })()
+              )}
             </div>
           </div>
 
@@ -953,7 +1415,7 @@ export class AppSidebar extends LitElement {
                   </svg>
                   <span>Starred Favorites</span>
                 </div>
-                <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-slate-800 text-slate-400">4</span>
+                <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-slate-800 text-slate-400">${this.favoriteCount}</span>
               </button>
             </div>
           </div>

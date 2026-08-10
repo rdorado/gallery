@@ -1,15 +1,43 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import '../src/components/app-sidebar/app-sidebar.ts';
 import { AppSidebar } from '../src/components/app-sidebar/app-sidebar.ts';
+
+const realFetch = window.fetch;
 
 describe('AppSidebar Component', () => {
   let element: AppSidebar;
 
   beforeEach(async () => {
     document.body.innerHTML = '';
+    window.fetch = async (url: RequestInfo | URL) => {
+      const urlStr = typeof url === 'object' && 'url' in url ? (url as any).url : String(url);
+      if (urlStr.includes('/api/galleries')) {
+        return {
+          ok: true,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            success: true,
+            galleries: [
+              { id: 'gal-1', name: 'Featured Highlights', itemCount: 6, colorClass: 'text-indigo-400' },
+              { id: 'gal-2', name: 'Cyberpunk Collection', itemCount: 4, colorClass: 'text-cyan-400' },
+            ],
+          }),
+        } as unknown as Response;
+      }
+      return realFetch(url);
+    };
+
     element = document.createElement('app-sidebar') as AppSidebar;
     document.body.appendChild(element);
     await element.updateComplete;
+    if (element.galleriesLoadingPromise) {
+      await element.galleriesLoadingPromise;
+      await element.updateComplete;
+    }
+  });
+
+  afterEach(() => {
+    window.fetch = realFetch;
   });
 
   it('should render section header called Folders instead of Subfolders', async () => {
@@ -108,7 +136,30 @@ describe('AppSidebar Component', () => {
   });
 
   it('should display subfolders when folder is expanded', async () => {
-    // Abstract is expanded by default in initial state
+    (element as any).folders = [
+      {
+        id: 'f-1',
+        name: 'Abstract',
+        itemCount: 2,
+        expanded: true,
+        subfolders: [
+          { id: 'sf-1-1', name: '3D Renders', itemCount: 1 },
+          { id: 'sf-1-2', name: 'Wallpapers', itemCount: 1 },
+        ],
+      },
+      {
+        id: 'f-2',
+        name: 'Animals',
+        itemCount: 2,
+        expanded: false,
+        subfolders: [
+          { id: 'sf-2-1', name: 'Wildlife', itemCount: 1 },
+          { id: 'sf-2-2', name: 'Pets', itemCount: 1 },
+        ],
+      },
+    ];
+    await element.updateComplete;
+
     expect(element.textContent).toContain('3D Renders');
     expect(element.textContent).toContain('Wallpapers');
 
@@ -123,6 +174,11 @@ describe('AppSidebar Component', () => {
   });
 
   it('should allow removing an already added folder', async () => {
+    (element as any).folders = [
+      { id: 'f-1', name: 'Abstract', itemCount: 2, expanded: true, subfolders: [] }
+    ];
+    await element.updateComplete;
+
     expect(element.querySelector('#folder-item-f-1')).not.toBeNull();
 
     const abstractDeleteBtn = element.querySelector('#delete-folder-f-1') as HTMLButtonElement;
@@ -135,6 +191,11 @@ describe('AppSidebar Component', () => {
   });
 
   it('should allow removing a folder via right-click context menu and restoring via undo', async () => {
+    (element as any).folders = [
+      { id: 'f-2', name: 'Animals', itemCount: 2, expanded: true, subfolders: [] }
+    ];
+    await element.updateComplete;
+
     const folderItem = element.querySelector('#folder-item-f-2') as HTMLElement;
     expect(folderItem).not.toBeNull();
 
@@ -159,6 +220,17 @@ describe('AppSidebar Component', () => {
   });
 
   it('should not allow deleting subfolders (only top-level folders can be deleted)', async () => {
+    (element as any).folders = [
+      {
+        id: 'f-1',
+        name: 'Abstract',
+        itemCount: 1,
+        expanded: true,
+        subfolders: [{ id: 'sf-1-1', name: '3D Renders', itemCount: 1 }],
+      }
+    ];
+    await element.updateComplete;
+
     const subfolderItem = element.querySelector('#subfolder-item-sf-1-1') as HTMLElement;
     expect(subfolderItem).not.toBeNull();
 
@@ -176,7 +248,7 @@ describe('AppSidebar Component', () => {
 
   it('should place Quick Views section at the bottom', async () => {
     const sections = Array.from(element.querySelectorAll('aside > div.flex-1 > div'));
-    expect(sections.length).toBeGreaterThanOrEqual(4);
+    expect(sections.length).toBeGreaterThanOrEqual(3);
 
     const lastSection = sections[sections.length - 1];
     expect(lastSection.textContent).toContain('Quick Views');
@@ -200,6 +272,11 @@ describe('AppSidebar Component', () => {
     });
 
     it('should invoke persistFolders when deleting a folder', async () => {
+      (element as any).folders = [
+        { id: 'f-1', name: 'Test Folder', itemCount: 1, expanded: true, subfolders: [] }
+      ];
+      await element.updateComplete;
+
       let persistCount = 0;
       (element as any).persistFolders = () => {
         persistCount++;
@@ -226,14 +303,202 @@ describe('AppSidebar Component', () => {
             json: async () => ({ success: true, folders: mockFolders }),
           } as Response;
         }
+        if (String(url).includes('/api/images')) {
+          return {
+            ok: true,
+            json: async () => ({ success: true, images: [] }),
+          } as Response;
+        }
         return originalFetch(url);
       };
 
+      (element as any).activeSidebarTab = 'explorer';
       await (element as any).loadPersistedFolders();
       await element.updateComplete;
 
       expect(element.textContent).toContain('Persisted Gallery');
       window.fetch = originalFetch;
+    });
+  });
+
+  describe('Add Gallery Feature in AppSidebar', () => {
+    it('should toggle new gallery input when clicking New gallery button', async () => {
+      (element as any).loadPersistedGalleries = async () => {};
+      const addGalleryBtn = element.querySelector('#add-gallery-btn') as HTMLButtonElement;
+      expect(addGalleryBtn).not.toBeNull();
+      expect(addGalleryBtn.textContent?.trim()).toBe('New');
+
+      expect(element.querySelector('#new-gallery-input')).toBeNull();
+
+      addGalleryBtn.click();
+      await element.updateComplete;
+
+      expect(element.querySelector('#new-gallery-input')).not.toBeNull();
+
+      const cancelBtn = element.querySelector('#cancel-new-gallery-btn') as HTMLButtonElement;
+      expect(cancelBtn).not.toBeNull();
+      cancelBtn.click();
+      await element.updateComplete;
+
+      expect(element.querySelector('#new-gallery-input')).toBeNull();
+    });
+
+    it('should create a new gallery and invoke persistGalleries', async () => {
+      let persistCalled = false;
+      (element as any).persistGalleries = () => {
+        persistCalled = true;
+      };
+
+      const addGalleryBtn = element.querySelector('#add-gallery-btn') as HTMLButtonElement;
+      addGalleryBtn.click();
+      await element.updateComplete;
+
+      const input = element.querySelector('#new-gallery-input') as HTMLInputElement;
+      input.value = 'Modern Photography';
+      input.dispatchEvent(new Event('input'));
+      await element.updateComplete;
+
+      const confirmBtn = element.querySelector('#confirm-new-gallery-btn') as HTMLButtonElement;
+      confirmBtn.click();
+      await element.updateComplete;
+
+      expect(persistCalled).toBe(true);
+      expect(element.textContent).toContain('Modern Photography');
+    });
+
+    it('should load persisted galleries when loadPersistedGalleries is called', async () => {
+      const mockGalleries = [
+        { id: 'gal-p1', name: 'Vintage Posters', itemCount: 8, colorClass: 'text-amber-400' }
+      ];
+
+      window.fetch = async (url: RequestInfo | URL) => {
+        const urlStr = typeof url === 'object' && 'url' in url ? (url as any).url : String(url);
+        if (urlStr.includes('/api/galleries')) {
+          return {
+            ok: true,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: async () => ({ success: true, galleries: mockGalleries }),
+          } as unknown as Response;
+        }
+        return realFetch(url);
+      };
+
+      await (element as any).loadPersistedGalleries();
+      element.requestUpdate();
+      await element.updateComplete;
+
+      expect(element.textContent).toContain('Vintage Posters');
+    });
+
+    it('should edit an existing gallery name and persist changes', async () => {
+      let persistCalled = false;
+      (element as any).persistGalleries = () => {
+        persistCalled = true;
+      };
+
+      (element as any).galleries = [
+        { id: 'gal-e1', name: 'Original Name', itemCount: 3, colorClass: 'text-indigo-400' }
+      ];
+      element.requestUpdate();
+      await element.updateComplete;
+
+      const editBtn = element.querySelector('#edit-gallery-btn-gal-e1') as HTMLButtonElement;
+      expect(editBtn).not.toBeNull();
+      editBtn.click();
+      element.requestUpdate();
+      await element.updateComplete;
+
+      const input = element.querySelector('#edit-gallery-input-gal-e1') as HTMLInputElement;
+      expect(input).not.toBeNull();
+      input.value = 'Renamed Masterpiece';
+      input.dispatchEvent(new Event('input'));
+      element.requestUpdate();
+      await element.updateComplete;
+
+      const saveBtn = element.querySelector('#save-edit-gallery-btn-gal-e1') as HTMLButtonElement;
+      expect(saveBtn).not.toBeNull();
+      saveBtn.click();
+      element.requestUpdate();
+      await element.updateComplete;
+
+      expect(persistCalled).toBe(true);
+      expect(element.textContent).toContain('Renamed Masterpiece');
+      expect((element as any).galleries[0].name).toBe('Renamed Masterpiece');
+    });
+
+    it('should delete an existing gallery and persist changes', async () => {
+      let persistCalled = false;
+      (element as any).persistGalleries = () => {
+        persistCalled = true;
+      };
+
+      (element as any).galleries = [
+        { id: 'gal-d1', name: 'To Be Deleted', itemCount: 1, colorClass: 'text-rose-400' }
+      ];
+      element.requestUpdate();
+      await element.updateComplete;
+
+      const deleteBtn = element.querySelector('#delete-gallery-btn-gal-d1') as HTMLButtonElement;
+      expect(deleteBtn).not.toBeNull();
+      deleteBtn.click();
+      element.requestUpdate();
+      await element.updateComplete;
+
+      expect(persistCalled).toBe(true);
+      expect(element.querySelector('#gallery-name-gal-d1')).toBeNull();
+      expect((element as any).galleries).toHaveLength(0);
+    });
+
+    it('should select gallery when clicked and unselect folders, dispatching folder-selected event', async () => {
+      (element as any).folders = [
+        { id: 'f-1', name: 'Abstract', itemCount: 2 }
+      ];
+      (element as any).selectedFolderId = 'f-1';
+      (element as any).activeView = 'folder';
+      element.requestUpdate();
+      await element.updateComplete;
+
+      let eventDetail: any = null;
+      window.addEventListener('folder-selected', ((e: CustomEvent) => {
+        eventDetail = e.detail;
+      }) as EventListener, { once: true });
+
+      const galItem = element.querySelector('#gallery-item-gal-1') as HTMLElement;
+      expect(galItem).not.toBeNull();
+      galItem.click();
+      await element.updateComplete;
+
+      expect(eventDetail).not.toBeNull();
+      expect(eventDetail.activeView).toBe('gallery');
+      expect(eventDetail.galleryId).toBe('gal-1');
+      expect(eventDetail.galleryName).toBe('Featured Highlights');
+      expect(eventDetail.folderId).toBeNull();
+      expect((element as any).selectedFolderId).toBeNull();
+
+      expect(galItem.classList.contains('is-selected')).toBe(true);
+    });
+
+    it('should unselect active gallery when a folder is selected', async () => {
+      (element as any).galleries = [
+        { id: 'gal-1', name: 'Featured Highlights', itemCount: 6, colorClass: 'text-indigo-400' }
+      ];
+      (element as any).folders = [
+        { id: 'f-1', name: 'Abstract', itemCount: 2 }
+      ];
+      (element as any).selectedGalleryId = 'gal-1';
+      (element as any).selectedGalleryName = 'Featured Highlights';
+      (element as any).activeView = 'gallery';
+      element.requestUpdate();
+      await element.updateComplete;
+
+      const folderItem = element.querySelector('#folder-item-f-1') as HTMLElement;
+      expect(folderItem).not.toBeNull();
+      folderItem.click();
+      await element.updateComplete;
+
+      expect((element as any).selectedGalleryId).toBeNull();
+      expect((element as any).selectedGalleryName).toBeNull();
+      expect((element as any).activeView).toBe('folder');
     });
   });
 });

@@ -6,9 +6,6 @@ import templateHtml from './title-bar.html';
 @customElement('title-bar')
 export class TitleBar extends LitElement {
   @state()
-  private isDark = true;
-
-  @state()
   private isMaximized = false;
 
   protected createRenderRoot() {
@@ -16,33 +13,22 @@ export class TitleBar extends LitElement {
   }
 
   firstUpdated() {
-    this.setupThemeToggle();
     this.setupWindowControls();
     this.checkInitialWindowState();
-  }
-
-  private setupThemeToggle() {
-    const themeBtn = this.querySelector('#theme-toggle-btn');
-    if (themeBtn) {
-      themeBtn.addEventListener('click', () => {
-        this.isDark = !this.isDark;
-        if (this.isDark) {
-          document.documentElement.classList.add('dark');
-        } else {
-          document.documentElement.classList.remove('dark');
-        }
-      });
-    }
   }
 
   private setupWindowControls() {
     const minBtn = this.querySelector('#minimize-btn');
     const maxBtn = this.querySelector('#maximize-btn');
     const closeBtn = this.querySelector('#close-btn');
+    const themeBtn = this.querySelector('#theme-toggle-btn');
 
     minBtn?.addEventListener('click', () => this.handleMinimize());
     maxBtn?.addEventListener('click', () => this.handleMaximize());
     closeBtn?.addEventListener('click', () => this.handleClose());
+    themeBtn?.addEventListener('click', () => {
+      document.documentElement.classList.toggle('dark');
+    });
   }
 
   private async checkInitialWindowState() {

@@ -14,32 +14,34 @@
     
     <!-- Large Preview Image Card -->
     <div class="space-y-2">
-      <div class="aspect-video bg-slate-950 rounded-lg overflow-hidden border border-slate-800 relative group">
+      <div class="aspect-video bg-slate-950 rounded-2xl overflow-hidden border border-slate-800/80 relative group cursor-pointer shadow-lg hover:border-slate-700 transition-all" title="Click to view full page">
         <img src="images/Animals/canyon_mist.svg" alt="Canyon Mist Preview" class="w-full h-full object-contain" />
-        <div class="absolute inset-0 bg-slate-900/40 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-2 transition-opacity">
-          <button class="p-2 rounded-full bg-slate-900/90 text-white hover:bg-indigo-600 shadow" title="Open Lightbox">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0zM10 7v6m3-3H7"/></svg>
+        <div class="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-slate-950/80 via-slate-950/40 to-transparent pointer-events-none"></div>
+        <div class="absolute bottom-3 left-3.5 right-28 text-left pointer-events-none z-10">
+          <h4 class="text-sm font-bold text-white drop-shadow-md truncate tracking-tight">canyon_mist.svg</h4>
+          <p class="text-[10px] text-emerald-300/90 font-mono drop-shadow truncate opacity-90 mt-0.5">3840 × 2160 • Animals</p>
+        </div>
+        <div class="absolute top-3 right-3 flex items-center gap-1.5 z-20">
+          <button id="rotate-btn" class="w-8.5 h-8.5 rounded-xl bg-slate-950/85 hover:bg-slate-900 text-slate-200 border border-slate-700/60 flex items-center justify-center transition-all cursor-pointer shadow-md backdrop-blur-md active:scale-95" title="Rotate Image 90°">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+          </button>
+          <button id="fit-toggle-btn" class="w-8.5 h-8.5 rounded-xl bg-slate-950/85 hover:bg-slate-900 text-slate-200 border border-slate-700/60 flex items-center justify-center transition-all cursor-pointer shadow-md backdrop-blur-md active:scale-95" title="Toggle Image Fit Mode">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 6H4v12h2"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18 6h2v12h-2"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" stroke-dasharray="2 2" d="M12 6v12"/></svg>
+          </button>
+          <button id="full-page-btn" class="w-8.5 h-8.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white flex items-center justify-center transition-all cursor-pointer shadow-lg shadow-indigo-600/40 active:scale-95" title="Full Page View">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg>
           </button>
         </div>
       </div>
-      <div class="flex items-center justify-between">
+      <button id="inspector-full-page-btn" class="w-full py-2 px-3 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 font-medium text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer" title="Display image in full window">
+        <svg class="w-4 h-4 text-indigo-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg>
+        <span>Full Page View</span>
+      </button>
+      <div class="flex items-center justify-between pt-1">
         <span class="text-xs font-semibold text-slate-100 truncate">canyon_mist.svg</span>
         <button class="p-1 rounded text-amber-400 hover:bg-slate-800" title="Starred">
           <svg class="w-4 h-4 fill-amber-400" fill="currentColor" stroke="currentColor" viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
         </button>
-      </div>
-    </div>
-
-    <!-- File Properties Table -->
-    <div class="space-y-2">
-      <div class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">File Metadata</div>
-      <div class="bg-slate-950/60 rounded-lg border border-slate-800/80 p-3 space-y-2 text-xs">
-        <div class="flex justify-between"><span class="text-slate-500">Dimensions:</span><span class="font-mono text-slate-200">3840 × 2160 px</span></div>
-        <div class="flex justify-between"><span class="text-slate-500">Aspect Ratio:</span><span class="text-slate-200">16:9 Landscape</span></div>
-        <div class="flex justify-between"><span class="text-slate-500">File Size:</span><span class="font-mono text-slate-200">18.4 KB</span></div>
-        <div class="flex justify-between"><span class="text-slate-500">Format:</span><span class="uppercase font-mono text-indigo-400">SVG</span></div>
-        <div class="flex justify-between"><span class="text-slate-500">Folder:</span><span class="text-slate-200 truncate max-w-[140px]">Animals</span></div>
-        <div class="flex justify-between"><span class="text-slate-500">Modified:</span><span class="text-slate-200">Today, 15:30</span></div>
       </div>
     </div>
 
@@ -83,15 +85,7 @@
     <div class="space-y-2">
       <div class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Assigned Tags</div>
       <div class="flex flex-wrap gap-1.5">
-        <span class="px-2 py-1 text-xs rounded-md bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 flex items-center gap-1">
-          #nature
-        </span>
-        <span class="px-2 py-1 text-xs rounded-md bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 flex items-center gap-1">
-          #canyon
-        </span>
-        <span class="px-2 py-1 text-xs rounded-md bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 flex items-center gap-1">
-          #landscape
-        </span>
+        <span class="text-xs text-slate-500 italic">No tags assigned</span>
       </div>
     </div>
 

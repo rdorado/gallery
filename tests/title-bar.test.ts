@@ -50,13 +50,13 @@ describe('TitleBar Component', () => {
     const themeBtn = element.querySelector('#theme-toggle-btn') as HTMLButtonElement;
     expect(themeBtn).not.toBeNull();
 
-    // First click -> turns dark mode off
-    themeBtn.click();
-    expect(document.documentElement.classList.contains('dark')).toBe(false);
-
-    // Second click -> turns dark mode on
+    // First click -> turns dark mode on
     themeBtn.click();
     expect(document.documentElement.classList.contains('dark')).toBe(true);
+
+    // Second click -> turns dark mode off
+    themeBtn.click();
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
   });
 
   it('should call window.electronAPI.minimize when minimize button is clicked in Electron mode', async () => {
