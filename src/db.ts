@@ -67,67 +67,71 @@ export function resetDbInstance() {
   dbPromise = null;
 }
 
+export async function ensureTables(db: Database<sqlite3.Database, sqlite3.Statement>): Promise<void> {
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS folders (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      path TEXT,
+      item_count INTEGER DEFAULT 0,
+      expanded INTEGER DEFAULT 1,
+      subfolders_json TEXT DEFAULT '[]',
+      sort_order INTEGER DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS galleries (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      item_count INTEGER DEFAULT 0,
+      color_class TEXT DEFAULT 'text-indigo-400',
+      sort_order INTEGER DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS images (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      relative_path TEXT,
+      folder_id TEXT,
+      FOREIGN KEY (folder_id) REFERENCES folders (id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS gallery_image (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      gallery_id TEXT NOT NULL,
+      image_id TEXT NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (gallery_id) REFERENCES galleries (id) ON DELETE CASCADE,
+      FOREIGN KEY (image_id) REFERENCES images (id) ON DELETE CASCADE,
+      UNIQUE(gallery_id, image_id)
+    );
+    CREATE TABLE IF NOT EXISTS tags (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS image_tags (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tag_id TEXT NOT NULL,
+      image_id TEXT NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (tag_id) REFERENCES tags (id) ON DELETE CASCADE,
+      FOREIGN KEY (image_id) REFERENCES images (id) ON DELETE CASCADE,
+      UNIQUE(tag_id, image_id)
+    );
+    CREATE TABLE IF NOT EXISTS favorites (
+      image_id TEXT PRIMARY KEY,
+      image_name TEXT,
+      relative_path TEXT,
+      folder_id TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+}
+
 export async function getDb(overridePath?: string): Promise<Database<sqlite3.Database, sqlite3.Statement>> {
   if (overridePath) {
     const db = await open({
       filename: overridePath,
       driver: sqlite3.Database,
     });
-    await db.exec(`
-      CREATE TABLE IF NOT EXISTS folders (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        path TEXT,
-        item_count INTEGER DEFAULT 0,
-        expanded INTEGER DEFAULT 1,
-        subfolders_json TEXT DEFAULT '[]',
-        sort_order INTEGER DEFAULT 0
-      );
-      CREATE TABLE IF NOT EXISTS galleries (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        item_count INTEGER DEFAULT 0,
-        color_class TEXT DEFAULT 'text-indigo-400',
-        sort_order INTEGER DEFAULT 0
-      );
-      CREATE TABLE IF NOT EXISTS images (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        relative_path TEXT,
-        folder_id TEXT,
-        FOREIGN KEY (folder_id) REFERENCES folders (id) ON DELETE CASCADE
-      );
-      CREATE TABLE IF NOT EXISTS gallery_image (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        gallery_id TEXT NOT NULL,
-        image_id TEXT NOT NULL,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (gallery_id) REFERENCES galleries (id) ON DELETE CASCADE,
-        FOREIGN KEY (image_id) REFERENCES images (id) ON DELETE CASCADE,
-        UNIQUE(gallery_id, image_id)
-      );
-      CREATE TABLE IF NOT EXISTS tags (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL UNIQUE,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-      );
-      CREATE TABLE IF NOT EXISTS image_tags (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        tag_id TEXT NOT NULL,
-        image_id TEXT NOT NULL,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (tag_id) REFERENCES tags (id) ON DELETE CASCADE,
-        FOREIGN KEY (image_id) REFERENCES images (id) ON DELETE CASCADE,
-        UNIQUE(tag_id, image_id)
-      );
-      CREATE TABLE IF NOT EXISTS favorites (
-        image_id TEXT PRIMARY KEY,
-        image_name TEXT,
-        relative_path TEXT,
-        folder_id TEXT,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
+    await ensureTables(db);
     return db;
   }
 
@@ -140,61 +144,7 @@ export async function getDb(overridePath?: string): Promise<Database<sqlite3.Dat
           filename: dbPath,
           driver: sqlite3.Database,
         });
-        await db.exec(`
-          CREATE TABLE IF NOT EXISTS folders (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            path TEXT,
-            item_count INTEGER DEFAULT 0,
-            expanded INTEGER DEFAULT 1,
-            subfolders_json TEXT DEFAULT '[]',
-            sort_order INTEGER DEFAULT 0
-          );
-          CREATE TABLE IF NOT EXISTS galleries (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            item_count INTEGER DEFAULT 0,
-            color_class TEXT DEFAULT 'text-indigo-400',
-            sort_order INTEGER DEFAULT 0
-          );
-          CREATE TABLE IF NOT EXISTS images (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            relative_path TEXT,
-            folder_id TEXT,
-            FOREIGN KEY (folder_id) REFERENCES folders (id) ON DELETE CASCADE
-          );
-          CREATE TABLE IF NOT EXISTS gallery_image (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            gallery_id TEXT NOT NULL,
-            image_id TEXT NOT NULL,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY (gallery_id) REFERENCES galleries (id) ON DELETE CASCADE,
-            FOREIGN KEY (image_id) REFERENCES images (id) ON DELETE CASCADE,
-            UNIQUE(gallery_id, image_id)
-          );
-          CREATE TABLE IF NOT EXISTS tags (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL UNIQUE,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-          );
-          CREATE TABLE IF NOT EXISTS image_tags (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            tag_id TEXT NOT NULL,
-            image_id TEXT NOT NULL,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY (tag_id) REFERENCES tags (id) ON DELETE CASCADE,
-            FOREIGN KEY (image_id) REFERENCES images (id) ON DELETE CASCADE,
-            UNIQUE(tag_id, image_id)
-          );
-          CREATE TABLE IF NOT EXISTS favorites (
-            image_id TEXT PRIMARY KEY,
-            image_name TEXT,
-            relative_path TEXT,
-            folder_id TEXT,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-          );
-        `);
+        await ensureTables(db);
         return db;
       } catch (err: any) {
         if (err && (err.code === 'SQLITE_CORRUPT' || String(err).includes('malformed'))) {
@@ -210,24 +160,7 @@ export async function getDb(overridePath?: string): Promise<Database<sqlite3.Dat
             filename: dbPath,
             driver: sqlite3.Database,
           });
-          await db.exec(`
-            CREATE TABLE IF NOT EXISTS folders (
-              id TEXT PRIMARY KEY,
-              name TEXT NOT NULL,
-              path TEXT,
-              item_count INTEGER DEFAULT 0,
-              expanded INTEGER DEFAULT 1,
-              subfolders_json TEXT DEFAULT '[]',
-              sort_order INTEGER DEFAULT 0
-            );
-            CREATE TABLE IF NOT EXISTS galleries (
-              id TEXT PRIMARY KEY,
-              name TEXT NOT NULL,
-              item_count INTEGER DEFAULT 0,
-              color_class TEXT DEFAULT 'text-indigo-400',
-              sort_order INTEGER DEFAULT 0
-            );
-          `);
+          await ensureTables(db);
           return db;
         }
         dbPromise = null;
@@ -237,7 +170,9 @@ export async function getDb(overridePath?: string): Promise<Database<sqlite3.Dat
 
     dbPromise = initDb();
   }
-  return dbPromise;
+  const instance = await dbPromise;
+  await ensureTables(instance);
+  return instance;
 }
 
 export async function getAllFolders(
