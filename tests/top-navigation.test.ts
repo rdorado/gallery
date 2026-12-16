@@ -1,12 +1,19 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
-import '../src/components/top-navigation/top-navigation.ts';
-import { TopNavigation } from '../src/components/top-navigation/top-navigation.ts';
+import '../src/renderer/features/navigation/TopNavigation.js';
+import { TopNavigation } from '../src/renderer/features/navigation/TopNavigation.js';
+import { uiStore } from '../src/renderer/stores/uiStore.js';
+import { galleryStore } from '../src/renderer/stores/galleryStore.js';
+import { libraryStore } from '../src/renderer/stores/libraryStore.js';
 
 describe('TopNavigation Component', () => {
   let element: TopNavigation;
 
   beforeEach(async () => {
     document.body.innerHTML = '';
+    uiStore.getState().resetUi();
+    galleryStore.getState().resetGalleries();
+    libraryStore.getState().resetLibrary();
+
     element = document.createElement('top-navigation') as TopNavigation;
     document.body.appendChild(element);
     await element.updateComplete;
@@ -28,21 +35,23 @@ describe('TopNavigation Component', () => {
     expect(element.querySelector('#clear-tag-btn')).not.toBeNull();
   });
 
-  it('should toggle filter panel when Refine Filters button is clicked', () => {
+  it('should toggle filter panel when Refine Filters button is clicked', async () => {
     const btnRefine = element.querySelector('#btn-refine-filters') as HTMLButtonElement;
     const panel = element.querySelector('#refine-filters-panel') as HTMLElement;
 
-    expect(panel.classList.contains('hidden')).toBe(false);
+    expect(panel.getAttribute('data-open')).toBe('true');
 
     // Toggle closed
     btnRefine.click();
-    expect(panel.classList.contains('hidden')).toBe(true);
-    expect(btnRefine.classList.contains('bg-indigo-600/20')).toBe(false);
+    await element.updateComplete;
+    expect(panel.getAttribute('data-open')).toBe('false');
+    expect(btnRefine.getAttribute('data-open')).toBe('false');
 
     // Toggle open
     btnRefine.click();
-    expect(panel.classList.contains('hidden')).toBe(false);
-    expect(btnRefine.classList.contains('bg-indigo-600/20')).toBe(true);
+    await element.updateComplete;
+    expect(panel.getAttribute('data-open')).toBe('true');
+    expect(btnRefine.getAttribute('data-open')).toBe('true');
   });
 
   it('should emit search-query-changed event when search input changes', () => {
@@ -68,19 +77,16 @@ describe('TopNavigation Component', () => {
     const spy = vi.fn();
     window.addEventListener('layout-mode-changed', spy as EventListener);
 
-    // Click Masonry
     btnMasonry.click();
     expect(spy).toHaveBeenCalledWith(
       expect.objectContaining({ detail: { mode: 'masonry' } })
     );
 
-    // Click List
     btnList.click();
     expect(spy).toHaveBeenCalledWith(
       expect.objectContaining({ detail: { mode: 'list' } })
     );
 
-    // Click Grid
     btnGrid.click();
     expect(spy).toHaveBeenCalledWith(
       expect.objectContaining({ detail: { mode: 'grid' } })
@@ -89,26 +95,26 @@ describe('TopNavigation Component', () => {
     window.removeEventListener('layout-mode-changed', spy as EventListener);
   });
 
-  it('should handle tag search input and clear button', () => {
+  it('should handle tag search input and clear button', async () => {
     const tagInput = element.querySelector('#tag-search-input') as HTMLInputElement;
     const clearBtn = element.querySelector('#clear-tag-btn') as HTMLElement;
 
     const spy = vi.fn();
     window.addEventListener('tag-filter-changed', spy as EventListener);
 
-    // Type tag
     tagInput.value = 'neon';
     tagInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await element.updateComplete;
 
-    expect(clearBtn.classList.contains('hidden')).toBe(false);
+    expect(clearBtn.classList.contains('is-hidden')).toBe(false);
     expect(spy).toHaveBeenCalledWith(
       expect.objectContaining({ detail: expect.objectContaining({ tag: 'neon' }) })
     );
 
-    // Click clear button
     clearBtn.click();
+    await element.updateComplete;
     expect(tagInput.value).toBe('');
-    expect(clearBtn.classList.contains('hidden')).toBe(true);
+    expect(clearBtn.classList.contains('is-hidden')).toBe(true);
     expect(spy).toHaveBeenCalledWith(
       expect.objectContaining({ detail: expect.objectContaining({ tag: '' }) })
     );
@@ -116,9 +122,9 @@ describe('TopNavigation Component', () => {
     window.removeEventListener('tag-filter-changed', spy as EventListener);
   });
 
-  it('should handle clicking quick tag pills to toggle active tag filter', () => {
-    (element as any).existingTags = ['customtag'];
-    (element as any).renderQuickTags();
+  it('should handle clicking quick tag pills to toggle active tag filter', async () => {
+    element.existingTags = ['customtag'];
+    await element.updateComplete;
 
     const container = element.querySelector('#quick-tags-container');
     const pill = container?.querySelector('.tag-pill-btn') as HTMLButtonElement;
@@ -130,19 +136,19 @@ describe('TopNavigation Component', () => {
     const spy = vi.fn();
     window.addEventListener('tag-filter-changed', spy as EventListener);
 
-    // Click pill -> adds tag to current active filters
     pill.click();
-    expect(clearBtn.classList.contains('hidden')).toBe(false);
+    await element.updateComplete;
+    expect(clearBtn.classList.contains('is-hidden')).toBe(false);
     expect(spy).toHaveBeenCalledWith(
       expect.objectContaining({ detail: expect.objectContaining({ tag: tagVal }) })
     );
 
-    // Click active pill again -> removes from filter
     const activePill = container?.querySelector('.active-tag-pill-btn') as HTMLButtonElement;
     expect(activePill).not.toBeNull();
     activePill.click();
+    await element.updateComplete;
 
-    expect(clearBtn.classList.contains('hidden')).toBe(true);
+    expect(clearBtn.classList.contains('is-hidden')).toBe(true);
     expect(spy).toHaveBeenCalledWith(
       expect.objectContaining({ detail: expect.objectContaining({ tag: '' }) })
     );
@@ -150,9 +156,9 @@ describe('TopNavigation Component', () => {
     window.removeEventListener('tag-filter-changed', spy as EventListener);
   });
 
-  it('should search existing tags, display dropdown, select a tag and add it to current filters', () => {
-    (element as any).existingTags = ['cyberpunk', 'neon', 'landscape'];
-    (element as any).setupTagSearch();
+  it('should search existing tags, display dropdown, select a tag and add it to current filters', async () => {
+    element.existingTags = ['cyberpunk', 'neon', 'landscape'];
+    await element.updateComplete;
 
     const tagInput = element.querySelector('#tag-search-input') as HTMLInputElement;
     const dropdown = element.querySelector('#tag-dropdown') as HTMLElement;
@@ -161,22 +167,21 @@ describe('TopNavigation Component', () => {
     const spy = vi.fn();
     window.addEventListener('tag-filter-changed', spy as EventListener);
 
-    // Focus & type "cyber" in tag search input
     tagInput.value = 'cyber';
     tagInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await element.updateComplete;
 
-    expect(dropdown.classList.contains('hidden')).toBe(false);
+    expect(dropdown.classList.contains('is-hidden')).toBe(false);
     expect(dropdown.textContent).toContain('#cyberpunk');
 
-    // Click the matching tag item in the dropdown
     const dropdownItem = dropdown.querySelector('.tag-dropdown-item') as HTMLButtonElement;
     expect(dropdownItem).not.toBeNull();
     dropdownItem.click();
+    await element.updateComplete;
 
-    // The tag should be added to active filters, search input cleared, and dropdown hidden
     expect(tagInput.value).toBe('');
-    expect(dropdown.classList.contains('hidden')).toBe(true);
-    expect(clearBtn.classList.contains('hidden')).toBe(false);
+    expect(dropdown.classList.contains('is-hidden')).toBe(true);
+    expect(clearBtn.classList.contains('is-hidden')).toBe(false);
     expect(spy).toHaveBeenCalledWith(
       expect.objectContaining({ detail: expect.objectContaining({ tag: 'cyberpunk' }) })
     );

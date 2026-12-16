@@ -1,0 +1,379 @@
+import fs from 'fs';
+import path from 'path';
+import type {
+  DirectoryImportResult,
+  FolderItem,
+  ImageCardItem,
+  SubfolderItem,
+  UploadFilePayload,
+} from '../../../src/shared/types/domain.js';
+
+export const SUPPORTED_IMAGE_EXTENSIONS = new Set([
+  '.svg',
+  '.jpg',
+  '.jpeg',
+  '.jfif',
+  '.png',
+  '.webp',
+  '.gif',
+  '.avif',
+]);
+
+export function getImagesBaseDir(customBaseDir?: string): string {
+  return customBaseDir || path.resolve(process.cwd(), 'src', 'assets', 'images');
+}
+
+/**
+ * Resolves a user-supplied path inside `baseDir` and rejects path traversal attempts.
+ */
+export function resolveSafePath(baseDir: string, ...segments: string[]): string {
+  const resolvedBase = path.resolve(baseDir);
+  const cleanedSegments = segments
+    .filter(Boolean)
+    .map((segment) => segment.replace(/\0/g, '').trim())
+    .filter(Boolean);
+
+  const candidate = path.resolve(resolvedBase, ...cleanedSegments);
+  if (candidate !== resolvedBase && !candidate.startsWith(resolvedBase + path.sep)) {
+    throw new Error('Access denied: path escapes allowed media root');
+  }
+  return candidate;
+}
+
+export function sanitizeFileName(rawName: string): string {
+  const base = path.basename(rawName.replace(/\0/g, '')).trim();
+  if (!base || base === '.' || base === '..') {
+    throw new Error('Invalid file name');
+  }
+  return base;
+}
+
+function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+/**
+ * Reads PNG IHDR or SVG viewBox dimensions synchronously from small header slices
+ * without loading entire image buffers into memory.
+ */
+function readQuickDimensions(filePath: string, ext: string): string {
+  try {
+    if (ext === '.svg') {
+      const fd = fs.openSync(filePath, 'r');
+      const buf = Buffer.alloc(512);
+      const bytesRead = fs.readSync(fd, buf, 0, 512, 0);
+      fs.closeSync(fd);
+      const head = buf.toString('utf8', 0, bytesRead);
+      const vbMatch = head.match(/viewBox\s*=\s*["'][\d.\s-]+?([\d.]+)\s+([\d.]+)["']/i);
+      if (vbMatch) {
+        return `${Math.round(Number(vbMatch[1]))}×${Math.round(Number(vbMatch[2]))}`;
+      }
+      return 'Vector SVG';
+    }
+
+    if (ext === '.png') {
+      const fd = fs.openSync(filePath, 'r');
+      const buf = Buffer.alloc(24);
+      const bytesRead = fs.readSync(fd, buf, 0, 24, 0);
+      fs.closeSync(fd);
+      if (bytesRead >= 24 && buf.toString('ascii', 1, 4) === 'PNG') {
+        const width = buf.readUInt32BE(16);
+        const height = buf.readUInt32BE(20);
+        if (width > 0 && height > 0) {
+          return `${width}×${height}`;
+        }
+      }
+    }
+  } catch {
+    // Fallback to standard placeholder on unreadable headers
+  }
+  return ext === '.svg' ? 'Vector SVG' : '1920×1080';
+}
+
+function scanSubfoldersFromDisk(
+  currentDir: string,
+  parentPathParts: string[]
+): { subfolders: SubfolderItem[]; totalCount: number; directCount: number } {
+  if (!fs.existsSync(currentDir)) {
+    return { subfolders: [], totalCount: 0, directCount: 0 };
+  }
+
+  let totalCount = 0;
+  let directCount = 0;
+  const subfolders: SubfolderItem[] = [];
+  const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+
+  for (const entry of entries) {
+    if (entry.isFile()) {
+      const ext = path.extname(entry.name).toLowerCase();
+      if (SUPPORTED_IMAGE_EXTENSIONS.has(ext)) {
+        directCount++;
+        totalCount++;
+      }
+    } else if (entry.isDirectory()) {
+      const childDir = path.join(currentDir, entry.name);
+      const nextParts = [...parentPathParts, entry.name];
+      const childRes = scanSubfoldersFromDisk(childDir, nextParts);
+      totalCount += childRes.totalCount;
+
+      subfolders.push({
+        id: `sf-${nextParts.join('-')}`.replace(/[^a-zA-Z0-9-]/g, '_'),
+        name: entry.name,
+        path: `/local/${nextParts.join('/')}`,
+        itemCount: childRes.totalCount,
+        expanded: true,
+        subfolders: childRes.subfolders.length > 0 ? childRes.subfolders : undefined,
+      });
+    }
+  }
+
+  return { subfolders, totalCount, directCount };
+}
+
+export function scanFoldersFromDisk(customBaseDir?: string): FolderItem[] {
+  const baseDir = getImagesBaseDir(customBaseDir);
+  if (!fs.existsSync(baseDir)) return [];
+
+  const entries = fs.readdirSync(baseDir, { withFileTypes: true });
+  const folders: FolderItem[] = [];
+
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      const folderName = entry.name;
+      const folderDir = resolveSafePath(baseDir, folderName);
+      const subResult = scanSubfoldersFromDisk(folderDir, [folderName]);
+
+      folders.push({
+        id: `f-${folderName}`.replace(/[^a-zA-Z0-9-]/g, '_'),
+        name: folderName,
+        path: `/local/${folderName}`,
+        itemCount: subResult.totalCount,
+        expanded: true,
+        subfolders: subResult.subfolders,
+      });
+    }
+  }
+
+  return folders;
+}
+
+export function scanImagesFromDisk(
+  targetFolder?: string,
+  targetSubfolder?: string,
+  customBaseDir?: string
+): ImageCardItem[] {
+  const baseDir = getImagesBaseDir(customBaseDir);
+  const results: ImageCardItem[] = [];
+
+  if (!fs.existsSync(baseDir)) {
+    fs.mkdirSync(baseDir, { recursive: true });
+  }
+
+  if (targetFolder) {
+    const safeSegments = targetSubfolder ? [targetFolder, targetSubfolder] : [targetFolder];
+    const targetDir = resolveSafePath(baseDir, ...safeSegments);
+    if (!fs.existsSync(targetDir)) {
+      fs.mkdirSync(targetDir, { recursive: true });
+    }
+  }
+
+  function walk(currentDir: string, relativePathParts: string[]): void {
+    if (!fs.existsSync(currentDir)) return;
+    const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+
+    for (const entry of entries) {
+      const fullPath = path.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath, [...relativePathParts, entry.name]);
+      } else if (entry.isFile()) {
+        const ext = path.extname(entry.name).toLowerCase();
+        if (!SUPPORTED_IMAGE_EXTENSIONS.has(ext)) continue;
+
+        if (
+          relativePathParts.length === 0 &&
+          (entry.name.includes('icon') || entry.name.includes('app_icon'))
+        ) {
+          continue;
+        }
+
+        const folderName = relativePathParts[0] || 'General';
+        const subfolderName =
+          relativePathParts.length > 1 ? relativePathParts.slice(1).join('/') : undefined;
+        const relativeUrlPath = ['images', ...relativePathParts, entry.name].join('/');
+        const id = `img-${relativePathParts.join('-')}-${entry.name}`.replace(/[^a-zA-Z0-9-]/g, '_');
+
+        let sizeBytes = 0;
+        let modified: string | undefined;
+        try {
+          const stat = fs.statSync(fullPath);
+          sizeBytes = stat.size;
+          modified = stat.mtime.toISOString();
+        } catch {
+          // Ignore stat failures on transient files
+        }
+
+        results.push({
+          id,
+          name: entry.name,
+          folderName,
+          subfolderName,
+          src: `/${relativeUrlPath}`,
+          dimensions: readQuickDimensions(fullPath, ext),
+          format: ext.replace('.', '').toUpperCase(),
+          sizeBytes,
+          size: sizeBytes > 0 ? formatByteSize(sizeBytes) : undefined,
+          modified,
+          isFavorite: false,
+        });
+      }
+    }
+  }
+
+  walk(baseDir, []);
+
+  let filtered = results;
+  if (targetFolder) {
+    const tf = targetFolder.toLowerCase().trim();
+    filtered = filtered.filter((img) => img.folderName.toLowerCase().trim() === tf);
+    if (targetSubfolder) {
+      const tsf = targetSubfolder.toLowerCase().trim();
+      filtered = filtered.filter(
+        (img) => img.subfolderName && img.subfolderName.toLowerCase().trim() === tsf
+      );
+    } else {
+      filtered = filtered.filter((img) => !img.subfolderName);
+    }
+  }
+
+  return filtered;
+}
+
+export function deleteFolderFromDisk(folderName: string, customBaseDir?: string): boolean {
+  const baseDir = getImagesBaseDir(customBaseDir);
+  const folderDir = resolveSafePath(baseDir, folderName);
+  if (folderDir !== path.resolve(baseDir) && fs.existsSync(folderDir)) {
+    fs.rmSync(folderDir, { recursive: true, force: true });
+    return true;
+  }
+  return false;
+}
+
+export function saveUploadedImages(
+  folder: string | undefined,
+  subfolder: string | undefined,
+  files: UploadFilePayload[],
+  customBaseDir?: string
+): ImageCardItem[] {
+  const baseDir = getImagesBaseDir(customBaseDir);
+  const distBaseDir = path.resolve(process.cwd(), 'dist', 'assets', 'images');
+  const hasDist = fs.existsSync(path.resolve(process.cwd(), 'dist'));
+  const targetFolder = folder?.trim() || 'General';
+  const uploadedImages: ImageCardItem[] = [];
+
+  for (const file of files) {
+    if (!file.name || !file.data) continue;
+
+    const safeName = sanitizeFileName(file.name);
+    const effectiveSubfolder = (file.subfolder || subfolder || '').trim();
+    const destSegments = effectiveSubfolder ? [targetFolder, effectiveSubfolder] : [targetFolder];
+    const destDir = resolveSafePath(baseDir, ...destSegments);
+
+    if (!fs.existsSync(destDir)) {
+      fs.mkdirSync(destDir, { recursive: true });
+    }
+
+    const filePath = resolveSafePath(destDir, safeName);
+    let base64Data = file.data;
+    if (base64Data.includes(';base64,')) {
+      base64Data = base64Data.split(';base64,')[1];
+    }
+
+    const buffer = Buffer.from(base64Data, 'base64');
+    fs.writeFileSync(filePath, buffer);
+
+    if (hasDist && !customBaseDir) {
+      const distDestDir = resolveSafePath(distBaseDir, ...destSegments);
+      if (!fs.existsSync(distDestDir)) {
+        fs.mkdirSync(distDestDir, { recursive: true });
+      }
+      fs.writeFileSync(resolveSafePath(distDestDir, safeName), buffer);
+    }
+
+    const ext = path.extname(safeName).toLowerCase();
+    const relativeUrlPath = effectiveSubfolder
+      ? ['images', targetFolder, effectiveSubfolder, safeName].join('/')
+      : ['images', targetFolder, safeName].join('/');
+    const id = `img-${targetFolder}-${effectiveSubfolder}-${safeName}`.replace(/[^a-zA-Z0-9-]/g, '_');
+
+    uploadedImages.push({
+      id,
+      name: safeName,
+      folderName: targetFolder,
+      subfolderName: effectiveSubfolder || undefined,
+      src: `/${relativeUrlPath}`,
+      dimensions: readQuickDimensions(filePath, ext),
+      format: ext.replace('.', '').toUpperCase(),
+      sizeBytes: buffer.length,
+      size: formatByteSize(buffer.length),
+      isFavorite: false,
+    });
+  }
+
+  return uploadedImages;
+}
+
+/**
+ * Imports an external directory chosen via Electron's native open dialog
+ * by scanning its tree and returning normalized metadata.
+ */
+export function scanExternalDirectory(selectedRootPath: string): DirectoryImportResult {
+  const resolvedRoot = path.resolve(selectedRootPath);
+  const folderName = path.basename(resolvedRoot) || 'Imported Folder';
+  const subResult = scanSubfoldersFromDisk(resolvedRoot, [folderName]);
+  const images: ImageCardItem[] = [];
+
+  function collectImages(currentDir: string, relativeParts: string[]): void {
+    if (!fs.existsSync(currentDir)) return;
+    const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullPath = path.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        collectImages(fullPath, [...relativeParts, entry.name]);
+      } else if (entry.isFile()) {
+        const ext = path.extname(entry.name).toLowerCase();
+        if (!SUPPORTED_IMAGE_EXTENSIONS.has(ext)) continue;
+
+        const subfolderName = relativeParts.length > 0 ? relativeParts.join('/') : undefined;
+        const stat = fs.statSync(fullPath);
+        images.push({
+          id: `img-ext-${folderName}-${relativeParts.join('-')}-${entry.name}`.replace(
+            /[^a-zA-Z0-9-]/g,
+            '_'
+          ),
+          name: entry.name,
+          folderName,
+          subfolderName,
+          src: `media://external/${encodeURIComponent(fullPath)}`,
+          dimensions: readQuickDimensions(fullPath, ext),
+          format: ext.replace('.', '').toUpperCase(),
+          sizeBytes: stat.size,
+          size: formatByteSize(stat.size),
+          modified: stat.mtime.toISOString(),
+          isFavorite: false,
+        });
+      }
+    }
+  }
+
+  collectImages(resolvedRoot, []);
+
+  return {
+    folderName,
+    rootPath: resolvedRoot,
+    subfolders: subResult.subfolders,
+    directFileCount: subResult.directCount,
+    images,
+  };
+}

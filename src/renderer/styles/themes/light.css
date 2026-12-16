@@ -1,0 +1,34 @@
+:root:not(.dark),
+[data-theme='light'] {
+  color-scheme: light;
+
+  --bg-app: #f3f5f8;
+  --bg-titlebar: #e5e9f0;
+  --bg-workbench: #f8fafc;
+  --bg-panel: #ffffff;
+  --bg-surface: #f1f5f9;
+  --bg-surface-elevated: #e2e8f0;
+  --bg-input: #ffffff;
+  --bg-hover: rgba(15, 23, 42, 0.06);
+  --bg-active: rgba(99, 102, 241, 0.14);
+  --bg-overlay: rgba(255, 255, 255, 0.88);
+  --bg-backdrop: rgba(15, 23, 42, 0.88);
+
+  --border-subtle: rgba(15, 23, 42, 0.1);
+  --border-default: rgba(15, 23, 42, 0.16);
+  --border-strong: rgba(15, 23, 42, 0.28);
+
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #475569;
+  --text-faint: #64748b;
+
+  --color-accent-text: #4338ca;
+
+  --scrollbar-thumb: rgba(15, 23, 42, 0.22);
+  --scrollbar-thumb-hover: rgba(15, 23, 42, 0.38);
+
+  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.1);
+  --shadow-md: 0 6px 16px rgba(15, 23, 42, 0.12);
+  --shadow-lg: 0 16px 36px rgba(15, 23, 42, 0.2);
+}

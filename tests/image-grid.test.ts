@@ -1,6 +1,10 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import '../src/components/image-grid/image-grid.ts';
-import { ImageGrid } from '../src/components/image-grid/image-grid.ts';
+import '../src/renderer/features/gallery/ImageGrid.js';
+import { ImageGrid } from '../src/renderer/features/gallery/ImageGrid.js';
+import { uiStore } from '../src/renderer/stores/uiStore.js';
+import { libraryStore } from '../src/renderer/stores/libraryStore.js';
+import { galleryStore } from '../src/renderer/stores/galleryStore.js';
+import { inspectorStore } from '../src/renderer/stores/inspectorStore.js';
 
 const MOCK_TEST_IMAGES = [
   {
@@ -50,22 +54,27 @@ describe('ImageGrid Component', () => {
 
   beforeEach(async () => {
     document.body.innerHTML = '';
+    uiStore.getState().resetUi();
+    libraryStore.getState().resetLibrary();
+    galleryStore.getState().resetGalleries();
+    inspectorStore.getState().resetInspector();
+
     element = document.createElement('image-grid') as ImageGrid;
     document.body.appendChild(element);
     await element.updateComplete;
   });
 
-  it('should render initial default title "All Images" and display no images by default', async () => {
+  it('should render initial default title "All Images" and display no images by default', () => {
     const titleEl = element.querySelector('#current-folder-title');
     expect(titleEl).not.toBeNull();
     expect(titleEl?.textContent?.trim()).toBe('All Images');
 
-    const cards = element.querySelectorAll('.group.relative.bg-slate-900');
+    const cards = element.querySelectorAll('[data-image-card]');
     expect(cards.length).toBe(0);
   });
 
   it('should update content when selecting a folder on the explorer', async () => {
-    (element as any).allImages = [...MOCK_TEST_IMAGES];
+    element.allImages = [...MOCK_TEST_IMAGES];
     window.dispatchEvent(
       new CustomEvent('folder-selected', {
         detail: {
@@ -80,13 +89,13 @@ describe('ImageGrid Component', () => {
     const titleEl = element.querySelector('#current-folder-title');
     expect(titleEl?.textContent?.trim()).toBe('Abstract');
 
-    const cards = element.querySelectorAll('.group.relative.bg-slate-900');
+    const cards = element.querySelectorAll('[data-image-card]');
     expect(cards.length).toBe(1);
     expect(element.textContent).toContain('abstract_direct.svg');
   });
 
   it('should update content when selecting a subfolder on the explorer', async () => {
-    (element as any).allImages = [...MOCK_TEST_IMAGES];
+    element.allImages = [...MOCK_TEST_IMAGES];
     window.dispatchEvent(
       new CustomEvent('folder-selected', {
         detail: {
@@ -103,7 +112,7 @@ describe('ImageGrid Component', () => {
     const titleEl = element.querySelector('#current-folder-title');
     expect(titleEl?.textContent?.trim()).toBe('Abstract / 3D Renders');
 
-    const cards = element.querySelectorAll('.group.relative.bg-slate-900');
+    const cards = element.querySelectorAll('[data-image-card]');
     expect(cards.length).toBe(1);
     expect(element.textContent).toContain('neon_cyber_city.svg');
   });
@@ -133,34 +142,33 @@ describe('ImageGrid Component', () => {
     const titleEl = element.querySelector('#current-folder-title');
     expect(titleEl?.textContent?.trim()).toBe('My Vacation Shots');
 
-    const cards = element.querySelectorAll('.group.relative.bg-slate-900');
+    const cards = element.querySelectorAll('[data-image-card]');
     expect(cards.length).toBe(0);
     expect(element.textContent).toContain('No images found');
   });
 
   it('should allow selecting an image card and toggling favorite state', async () => {
-    (element as any).allImages = [...MOCK_TEST_IMAGES];
+    element.allImages = [...MOCK_TEST_IMAGES];
     await element.updateComplete;
 
     const starBtn = element.querySelector('#star-btn-img-2') as HTMLButtonElement;
     expect(starBtn).not.toBeNull();
 
-    // Toggle favorite
     starBtn.click();
     await element.updateComplete;
 
     expect(starBtn.getAttribute('title')).toBe('Remove Favorite');
 
-    // Click card to select
     const card = element.querySelector('#image-card-img-2') as HTMLElement;
     card.click();
     await element.updateComplete;
 
-    expect(card.classList.contains('border-indigo-500')).toBe(true);
+    expect(card.classList.contains('is-selected')).toBe(true);
+    expect(card.getAttribute('data-selected')).toBe('true');
   });
 
   it('should allow sorting images by name descending', async () => {
-    (element as any).allImages = [...MOCK_TEST_IMAGES];
+    element.allImages = [...MOCK_TEST_IMAGES];
     await element.updateComplete;
 
     const sortSelect = element.querySelector('#sort-select') as HTMLSelectElement;
@@ -170,7 +178,7 @@ describe('ImageGrid Component', () => {
     sortSelect.dispatchEvent(new Event('change'));
     await element.updateComplete;
 
-    const cards = element.querySelectorAll('.group.relative.bg-slate-900');
+    const cards = element.querySelectorAll('[data-image-card]');
     const firstCardText = cards[0]?.textContent || '';
     expect(firstCardText).toContain('sakura_blossom.svg');
   });
@@ -197,7 +205,7 @@ describe('ImageGrid Component', () => {
       },
     ];
 
-    (element as any).allImages = [...mockImages];
+    element.allImages = [...mockImages];
     window.dispatchEvent(
       new CustomEvent('folder-selected', {
         detail: {
@@ -212,7 +220,7 @@ describe('ImageGrid Component', () => {
     const titleEl = element.querySelector('#current-folder-title');
     expect(titleEl?.textContent?.trim()).toBe('Gallery: Cyberpunk Collection');
 
-    const cards = element.querySelectorAll('.group.relative.bg-slate-900');
+    const cards = element.querySelectorAll('[data-image-card]');
     expect(cards.length).toBe(1);
     expect(element.textContent).toContain('cyberpunk_city.jpg');
     expect(element.textContent).not.toContain('forest_trees.jpg');
@@ -240,10 +248,9 @@ describe('ImageGrid Component', () => {
       },
     ];
 
-    (element as any).allImages = [...mockImages];
+    element.allImages = [...mockImages];
     await element.updateComplete;
 
-    // Dispatch tag-filter-changed event with 'neon'
     window.dispatchEvent(
       new CustomEvent('tag-filter-changed', {
         detail: { tag: 'neon' },
@@ -251,12 +258,11 @@ describe('ImageGrid Component', () => {
     );
     await element.updateComplete;
 
-    const cards = element.querySelectorAll('.group.relative.bg-slate-900');
+    const cards = element.querySelectorAll('[data-image-card]');
     expect(cards.length).toBe(1);
     expect(element.textContent).toContain('neon_city.jpg');
     expect(element.textContent).not.toContain('mountain_landscape.jpg');
 
-    // Reset tag filter
     window.dispatchEvent(
       new CustomEvent('tag-filter-changed', {
         detail: { tag: '' },
@@ -264,7 +270,7 @@ describe('ImageGrid Component', () => {
     );
     await element.updateComplete;
 
-    const allCards = element.querySelectorAll('.group.relative.bg-slate-900');
+    const allCards = element.querySelectorAll('[data-image-card]');
     expect(allCards.length).toBe(2);
   });
 });

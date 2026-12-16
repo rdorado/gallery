@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import '../src/components/app-sidebar/app-sidebar.ts';
-import { AppSidebar } from '../src/components/app-sidebar/app-sidebar.ts';
+import '../src/renderer/features/explorer/AppSidebar.js';
+import { AppSidebar } from '../src/renderer/features/explorer/AppSidebar.js';
+import { uiStore } from '../src/renderer/stores/uiStore.js';
+import { libraryStore } from '../src/renderer/stores/libraryStore.js';
+import { galleryStore } from '../src/renderer/stores/galleryStore.js';
 
 const realFetch = window.fetch;
 
@@ -9,8 +12,12 @@ describe('AppSidebar Component', () => {
 
   beforeEach(async () => {
     document.body.innerHTML = '';
+    uiStore.getState().resetUi();
+    libraryStore.getState().resetLibrary();
+    galleryStore.getState().resetGalleries();
+
     window.fetch = async (url: RequestInfo | URL) => {
-      const urlStr = typeof url === 'object' && 'url' in url ? (url as any).url : String(url);
+      const urlStr = typeof url === 'object' && 'url' in url ? (url as { url: string }).url : String(url);
       if (urlStr.includes('/api/galleries')) {
         return {
           ok: true,
@@ -22,6 +29,24 @@ describe('AppSidebar Component', () => {
               { id: 'gal-2', name: 'Cyberpunk Collection', itemCount: 4, colorClass: 'text-cyan-400' },
             ],
           }),
+        } as unknown as Response;
+      }
+      if (urlStr.includes('/api/folders')) {
+        return {
+          ok: true,
+          json: async () => ({ success: true, folders: [] }),
+        } as unknown as Response;
+      }
+      if (urlStr.includes('/api/images')) {
+        return {
+          ok: true,
+          json: async () => ({ success: true, images: [] }),
+        } as unknown as Response;
+      }
+      if (urlStr.includes('/api/favorites')) {
+        return {
+          ok: true,
+          json: async () => ({ success: true, favoriteIds: [] }),
         } as unknown as Response;
       }
       return realFetch(url);
@@ -40,13 +65,13 @@ describe('AppSidebar Component', () => {
     window.fetch = realFetch;
   });
 
-  it('should render section header called Folders instead of Subfolders', async () => {
+  it('should render section header called Folders instead of Subfolders', () => {
     const textContent = element.textContent || '';
     expect(textContent).toContain('Folders');
     expect(textContent).not.toContain('Subfolders');
   });
 
-  it('should render Add Folder button and NOT render New Folder Name button', async () => {
+  it('should render Add Folder button and NOT render New Folder Name button', () => {
     const addBtn = element.querySelector('#add-folder-btn') as HTMLButtonElement;
     expect(addBtn).not.toBeNull();
     expect(addBtn.getAttribute('title')).toBe('Add Folder');
@@ -121,22 +146,19 @@ describe('AppSidebar Component', () => {
     expect(element.textContent).toContain('Mockups');
     expect(element.textContent).toContain('Code');
 
-    // The root folder Project has 1 direct file ('readme.md')
-    const addedFolder = (element as any).folders.find((f: any) => f.name === 'Project');
-    expect(addedFolder).not.toBeUndefined();
-    expect(addedFolder.itemCount).toBe(1);
+    const addedFolder = element.folders.find((f) => f.name === 'Project');
+    expect(addedFolder).toBeDefined();
+    expect(addedFolder?.itemCount).toBe(1);
 
-    // Subfolder 'Design' has 0 direct files (its file is in 'Mockups')
-    const designSub = addedFolder.subfolders.find((sf: any) => sf.name === 'Design');
-    expect(designSub.itemCount).toBe(0);
+    const designSub = addedFolder?.subfolders?.find((sf) => sf.name === 'Design');
+    expect(designSub?.itemCount).toBe(0);
 
-    // Subfolder 'Mockups' has 1 direct file ('v1.jpg')
-    const mockupsSub = designSub.subfolders.find((sf: any) => sf.name === 'Mockups');
-    expect(mockupsSub.itemCount).toBe(1);
+    const mockupsSub = designSub?.subfolders?.find((sf) => sf.name === 'Mockups');
+    expect(mockupsSub?.itemCount).toBe(1);
   });
 
   it('should display subfolders when folder is expanded', async () => {
-    (element as any).folders = [
+    element.folders = [
       {
         id: 'f-1',
         name: 'Abstract',
@@ -163,7 +185,6 @@ describe('AppSidebar Component', () => {
     expect(element.textContent).toContain('3D Renders');
     expect(element.textContent).toContain('Wallpapers');
 
-    // Animals is collapsed by default; toggle expansion
     const toggleBtn = element.querySelector('#toggle-expand-f-2') as HTMLButtonElement;
     expect(toggleBtn).not.toBeNull();
     toggleBtn.click();
@@ -174,8 +195,8 @@ describe('AppSidebar Component', () => {
   });
 
   it('should allow removing an already added folder', async () => {
-    (element as any).folders = [
-      { id: 'f-1', name: 'Abstract', itemCount: 2, expanded: true, subfolders: [] }
+    element.folders = [
+      { id: 'f-1', name: 'Abstract', itemCount: 2, expanded: true, subfolders: [] },
     ];
     await element.updateComplete;
 
@@ -191,15 +212,17 @@ describe('AppSidebar Component', () => {
   });
 
   it('should allow removing a folder via right-click context menu and restoring via undo', async () => {
-    (element as any).folders = [
-      { id: 'f-2', name: 'Animals', itemCount: 2, expanded: true, subfolders: [] }
+    element.folders = [
+      { id: 'f-2', name: 'Animals', itemCount: 2, expanded: true, subfolders: [] },
     ];
     await element.updateComplete;
 
     const folderItem = element.querySelector('#folder-item-f-2') as HTMLElement;
     expect(folderItem).not.toBeNull();
 
-    folderItem.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 100, clientY: 100 }));
+    folderItem.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 100, clientY: 100 })
+    );
     await element.updateComplete;
 
     const removeBtn = element.querySelector('#context-menu-remove-btn') as HTMLButtonElement;
@@ -210,8 +233,10 @@ describe('AppSidebar Component', () => {
 
     expect(element.querySelector('#folder-item-f-2')).toBeNull();
 
-    const undoBtn = Array.from(element.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Undo');
-    expect(undoBtn).not.toBeUndefined();
+    const undoBtn = Array.from(element.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Undo'
+    );
+    expect(undoBtn).toBeDefined();
 
     undoBtn?.click();
     await element.updateComplete;
@@ -220,34 +245,34 @@ describe('AppSidebar Component', () => {
   });
 
   it('should not allow deleting subfolders (only top-level folders can be deleted)', async () => {
-    (element as any).folders = [
+    element.folders = [
       {
         id: 'f-1',
         name: 'Abstract',
         itemCount: 1,
         expanded: true,
         subfolders: [{ id: 'sf-1-1', name: '3D Renders', itemCount: 1 }],
-      }
+      },
     ];
     await element.updateComplete;
 
     const subfolderItem = element.querySelector('#subfolder-item-sf-1-1') as HTMLElement;
     expect(subfolderItem).not.toBeNull();
 
-    // Check that there is no delete button on subfolder
     const deleteSubBtn = element.querySelector('#delete-subfolder-sf-1-1');
     expect(deleteSubBtn).toBeNull();
 
-    // Check context menu for subfolder does not have a remove button
-    subfolderItem.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 100, clientY: 100 }));
+    subfolderItem.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 100, clientY: 100 })
+    );
     await element.updateComplete;
 
     const removeBtn = element.querySelector('#context-menu-remove-btn');
     expect(removeBtn).toBeNull();
   });
 
-  it('should place Quick Views section at the bottom', async () => {
-    const sections = Array.from(element.querySelectorAll('aside > div.flex-1 > div'));
+  it('should place Quick Views section at the bottom', () => {
+    const sections = Array.from(element.querySelectorAll('aside > div:nth-child(2) > div'));
     expect(sections.length).toBeGreaterThanOrEqual(3);
 
     const lastSection = sections[sections.length - 1];
@@ -259,12 +284,12 @@ describe('AppSidebar Component', () => {
   describe('Folder Persistence Integration in AppSidebar', () => {
     it('should invoke persistFolders when adding a new folder manually', async () => {
       let persistCalled = false;
-      (element as any).persistFolders = () => {
+      (element as unknown as { persistFolders: () => Promise<void> }).persistFolders = async () => {
         persistCalled = true;
       };
 
-      (element as any).newFolderName = 'Persisted Test Folder';
-      (element as any).saveNewFolder();
+      (element as unknown as { newFolderName: string }).newFolderName = 'Persisted Test Folder';
+      (element as unknown as { saveNewFolder: () => void }).saveNewFolder();
       await element.updateComplete;
 
       expect(persistCalled).toBe(true);
@@ -272,13 +297,13 @@ describe('AppSidebar Component', () => {
     });
 
     it('should invoke persistFolders when deleting a folder', async () => {
-      (element as any).folders = [
-        { id: 'f-1', name: 'Test Folder', itemCount: 1, expanded: true, subfolders: [] }
+      element.folders = [
+        { id: 'f-1', name: 'Test Folder', itemCount: 1, expanded: true, subfolders: [] },
       ];
       await element.updateComplete;
 
       let persistCount = 0;
-      (element as any).persistFolders = () => {
+      (element as unknown as { persistFolders: () => Promise<void> }).persistFolders = async () => {
         persistCount++;
       };
 
@@ -292,10 +317,9 @@ describe('AppSidebar Component', () => {
 
     it('should load persisted folders when loadPersistedFolders is called with valid API response', async () => {
       const mockFolders = [
-        { id: 'f-persisted-1', name: 'Persisted Gallery', itemCount: 12, expanded: true, subfolders: [] }
+        { id: 'f-persisted-1', name: 'Persisted Gallery', itemCount: 12, expanded: true, subfolders: [] },
       ];
 
-      const originalFetch = window.fetch;
       window.fetch = async (url: RequestInfo | URL) => {
         if (String(url).includes('/api/folders')) {
           return {
@@ -309,21 +333,19 @@ describe('AppSidebar Component', () => {
             json: async () => ({ success: true, images: [] }),
           } as Response;
         }
-        return originalFetch(url);
+        return realFetch(url);
       };
 
-      (element as any).activeSidebarTab = 'explorer';
-      await (element as any).loadPersistedFolders();
+      await element.loadPersistedFolders();
       await element.updateComplete;
 
       expect(element.textContent).toContain('Persisted Gallery');
-      window.fetch = originalFetch;
     });
   });
 
   describe('Add Gallery Feature in AppSidebar', () => {
     it('should toggle new gallery input when clicking New gallery button', async () => {
-      (element as any).loadPersistedGalleries = async () => {};
+      element.loadPersistedGalleries = async () => {};
       const addGalleryBtn = element.querySelector('#add-gallery-btn') as HTMLButtonElement;
       expect(addGalleryBtn).not.toBeNull();
       expect(addGalleryBtn.textContent?.trim()).toBe('New');
@@ -345,7 +367,7 @@ describe('AppSidebar Component', () => {
 
     it('should create a new gallery and invoke persistGalleries', async () => {
       let persistCalled = false;
-      (element as any).persistGalleries = () => {
+      (element as unknown as { persistGalleries: () => Promise<void> }).persistGalleries = async () => {
         persistCalled = true;
       };
 
@@ -368,11 +390,11 @@ describe('AppSidebar Component', () => {
 
     it('should load persisted galleries when loadPersistedGalleries is called', async () => {
       const mockGalleries = [
-        { id: 'gal-p1', name: 'Vintage Posters', itemCount: 8, colorClass: 'text-amber-400' }
+        { id: 'gal-p1', name: 'Vintage Posters', itemCount: 8, colorClass: 'text-amber-400' },
       ];
 
       window.fetch = async (url: RequestInfo | URL) => {
-        const urlStr = typeof url === 'object' && 'url' in url ? (url as any).url : String(url);
+        const urlStr = typeof url === 'object' && 'url' in url ? (url as { url: string }).url : String(url);
         if (urlStr.includes('/api/galleries')) {
           return {
             ok: true,
@@ -383,8 +405,7 @@ describe('AppSidebar Component', () => {
         return realFetch(url);
       };
 
-      await (element as any).loadPersistedGalleries();
-      element.requestUpdate();
+      await element.loadPersistedGalleries();
       await element.updateComplete;
 
       expect(element.textContent).toContain('Vintage Posters');
@@ -392,76 +413,71 @@ describe('AppSidebar Component', () => {
 
     it('should edit an existing gallery name and persist changes', async () => {
       let persistCalled = false;
-      (element as any).persistGalleries = () => {
+      (element as unknown as { persistGalleries: () => Promise<void> }).persistGalleries = async () => {
         persistCalled = true;
       };
 
-      (element as any).galleries = [
-        { id: 'gal-e1', name: 'Original Name', itemCount: 3, colorClass: 'text-indigo-400' }
+      element.galleries = [
+        { id: 'gal-e1', name: 'Original Name', itemCount: 3, colorClass: 'text-indigo-400' },
       ];
-      element.requestUpdate();
       await element.updateComplete;
 
       const editBtn = element.querySelector('#edit-gallery-btn-gal-e1') as HTMLButtonElement;
       expect(editBtn).not.toBeNull();
       editBtn.click();
-      element.requestUpdate();
       await element.updateComplete;
 
       const input = element.querySelector('#edit-gallery-input-gal-e1') as HTMLInputElement;
       expect(input).not.toBeNull();
       input.value = 'Renamed Masterpiece';
       input.dispatchEvent(new Event('input'));
-      element.requestUpdate();
       await element.updateComplete;
 
       const saveBtn = element.querySelector('#save-edit-gallery-btn-gal-e1') as HTMLButtonElement;
       expect(saveBtn).not.toBeNull();
       saveBtn.click();
-      element.requestUpdate();
       await element.updateComplete;
 
       expect(persistCalled).toBe(true);
       expect(element.textContent).toContain('Renamed Masterpiece');
-      expect((element as any).galleries[0].name).toBe('Renamed Masterpiece');
+      expect(element.galleries[0].name).toBe('Renamed Masterpiece');
     });
 
     it('should delete an existing gallery and persist changes', async () => {
       let persistCalled = false;
-      (element as any).persistGalleries = () => {
+      (element as unknown as { persistGalleries: () => Promise<void> }).persistGalleries = async () => {
         persistCalled = true;
       };
 
-      (element as any).galleries = [
-        { id: 'gal-d1', name: 'To Be Deleted', itemCount: 1, colorClass: 'text-rose-400' }
+      element.galleries = [
+        { id: 'gal-d1', name: 'To Be Deleted', itemCount: 1, colorClass: 'text-rose-400' },
       ];
-      element.requestUpdate();
       await element.updateComplete;
 
       const deleteBtn = element.querySelector('#delete-gallery-btn-gal-d1') as HTMLButtonElement;
       expect(deleteBtn).not.toBeNull();
       deleteBtn.click();
-      element.requestUpdate();
       await element.updateComplete;
 
       expect(persistCalled).toBe(true);
       expect(element.querySelector('#gallery-name-gal-d1')).toBeNull();
-      expect((element as any).galleries).toHaveLength(0);
+      expect(element.galleries).toHaveLength(0);
     });
 
     it('should select gallery when clicked and unselect folders, dispatching folder-selected event', async () => {
-      (element as any).folders = [
-        { id: 'f-1', name: 'Abstract', itemCount: 2 }
-      ];
-      (element as any).selectedFolderId = 'f-1';
-      (element as any).activeView = 'folder';
-      element.requestUpdate();
+      element.folders = [{ id: 'f-1', name: 'Abstract', itemCount: 2 }];
+      element.selectedFolderId = 'f-1';
+      element.activeView = 'folder';
       await element.updateComplete;
 
-      let eventDetail: any = null;
-      window.addEventListener('folder-selected', ((e: CustomEvent) => {
-        eventDetail = e.detail;
-      }) as EventListener, { once: true });
+      let eventDetail: Record<string, unknown> | null = null;
+      window.addEventListener(
+        'folder-selected',
+        ((e: CustomEvent) => {
+          eventDetail = e.detail;
+        }) as EventListener,
+        { once: true }
+      );
 
       const galItem = element.querySelector('#gallery-item-gal-1') as HTMLElement;
       expect(galItem).not.toBeNull();
@@ -469,26 +485,23 @@ describe('AppSidebar Component', () => {
       await element.updateComplete;
 
       expect(eventDetail).not.toBeNull();
-      expect(eventDetail.activeView).toBe('gallery');
-      expect(eventDetail.galleryId).toBe('gal-1');
-      expect(eventDetail.galleryName).toBe('Featured Highlights');
-      expect(eventDetail.folderId).toBeNull();
-      expect((element as any).selectedFolderId).toBeNull();
+      expect(eventDetail?.activeView).toBe('gallery');
+      expect(eventDetail?.galleryId).toBe('gal-1');
+      expect(eventDetail?.galleryName).toBe('Featured Highlights');
+      expect(eventDetail?.folderId).toBeNull();
+      expect(element.selectedFolderId).toBeNull();
 
       expect(galItem.classList.contains('is-selected')).toBe(true);
     });
 
     it('should unselect active gallery when a folder is selected', async () => {
-      (element as any).galleries = [
-        { id: 'gal-1', name: 'Featured Highlights', itemCount: 6, colorClass: 'text-indigo-400' }
+      element.galleries = [
+        { id: 'gal-1', name: 'Featured Highlights', itemCount: 6, colorClass: 'text-indigo-400' },
       ];
-      (element as any).folders = [
-        { id: 'f-1', name: 'Abstract', itemCount: 2 }
-      ];
-      (element as any).selectedGalleryId = 'gal-1';
-      (element as any).selectedGalleryName = 'Featured Highlights';
-      (element as any).activeView = 'gallery';
-      element.requestUpdate();
+      element.folders = [{ id: 'f-1', name: 'Abstract', itemCount: 2 }];
+      element.selectedGalleryId = 'gal-1';
+      element.selectedGalleryName = 'Featured Highlights';
+      element.activeView = 'gallery';
       await element.updateComplete;
 
       const folderItem = element.querySelector('#folder-item-f-1') as HTMLElement;
@@ -496,9 +509,9 @@ describe('AppSidebar Component', () => {
       folderItem.click();
       await element.updateComplete;
 
-      expect((element as any).selectedGalleryId).toBeNull();
-      expect((element as any).selectedGalleryName).toBeNull();
-      expect((element as any).activeView).toBe('folder');
+      expect(element.selectedGalleryId).toBeNull();
+      expect(element.selectedGalleryName).toBeNull();
+      expect(element.activeView).toBe('folder');
     });
   });
 });

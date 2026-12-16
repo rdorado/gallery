@@ -1,23 +1,31 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
-import '../src/components/title-bar/title-bar.ts';
-import { TitleBar } from '../src/components/title-bar/title-bar.ts';
+import '../src/renderer/features/title-bar/TitleBar.js';
+import { TitleBar } from '../src/renderer/features/title-bar/TitleBar.js';
+import { uiStore } from '../src/renderer/stores/uiStore.js';
+import { libraryStore } from '../src/renderer/stores/libraryStore.js';
+import { galleryStore } from '../src/renderer/stores/galleryStore.js';
 
 describe('TitleBar Component', () => {
   let element: TitleBar;
 
   beforeEach(() => {
-    // Clear DOM and mocks before each test
     document.body.innerHTML = '';
     document.documentElement.className = '';
-    delete (window as any).electronAPI;
+    localStorage.clear();
+    delete window.electronAPI;
+    uiStore.getState().resetUi();
+    libraryStore.getState().resetLibrary();
+    galleryStore.getState().resetGalleries();
+
     global.fetch = vi.fn().mockResolvedValue({
-      json: () => Promise.resolve({ isMaximized: false, success: true }),
-    });
-    vi.restoreAllMocks();
+      ok: true,
+      json: () => Promise.resolve({ isElectron: false, isMaximized: false, success: true }),
+    }) as unknown as typeof fetch;
   });
 
   afterEach(() => {
     document.body.innerHTML = '';
+    vi.restoreAllMocks();
   });
 
   it('should be defined and render correctly', async () => {
@@ -32,7 +40,7 @@ describe('TitleBar Component', () => {
     expect(element.querySelector('#theme-toggle-btn')).not.toBeNull();
   });
 
-  it('should display app icon with /icon.png source', async () => {
+  it('should display app icon with /icon.png source in Web mode and ./icon.png in Electron mode', async () => {
     element = document.createElement('title-bar') as TitleBar;
     document.body.appendChild(element);
     await element.updateComplete;
@@ -50,18 +58,18 @@ describe('TitleBar Component', () => {
     const themeBtn = element.querySelector('#theme-toggle-btn') as HTMLButtonElement;
     expect(themeBtn).not.toBeNull();
 
-    // First click -> turns dark mode on
     themeBtn.click();
     expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
 
-    // Second click -> turns dark mode off
     themeBtn.click();
     expect(document.documentElement.classList.contains('dark')).toBe(false);
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light');
   });
 
   it('should call window.electronAPI.minimize when minimize button is clicked in Electron mode', async () => {
     const minimizeMock = vi.fn();
-    (window as any).electronAPI = {
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
       minimize: minimizeMock,
       maximize: vi.fn(),
       close: vi.fn(),
@@ -80,9 +88,10 @@ describe('TitleBar Component', () => {
 
   it('should fallback to fetch /api/window/minimize when minimize button is clicked in Web mode', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
       json: () => Promise.resolve({ success: true, action: 'minimize' }),
     });
-    global.fetch = fetchMock;
+    global.fetch = fetchMock as unknown as typeof fetch;
 
     element = document.createElement('title-bar') as TitleBar;
     document.body.appendChild(element);
@@ -95,8 +104,8 @@ describe('TitleBar Component', () => {
   });
 
   it('should call window.electronAPI.maximize and update maximize icon when maximize button is clicked', async () => {
-    const maximizeMock = vi.fn();
-    (window as any).electronAPI = {
+    const maximizeMock = vi.fn().mockResolvedValue(true);
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
       minimize: vi.fn(),
       maximize: maximizeMock,
       close: vi.fn(),
@@ -109,6 +118,8 @@ describe('TitleBar Component', () => {
 
     const maxBtn = element.querySelector('#maximize-btn') as HTMLButtonElement;
     maxBtn.click();
+    await new Promise((r) => setTimeout(r, 0));
+    await element.updateComplete;
 
     expect(maximizeMock).toHaveBeenCalledTimes(1);
     expect(maxBtn.getAttribute('title')).toBe('Restore Window');
@@ -116,7 +127,7 @@ describe('TitleBar Component', () => {
 
   it('should call window.electronAPI.close when close button is clicked in Electron mode', async () => {
     const closeMock = vi.fn();
-    (window as any).electronAPI = {
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
       minimize: vi.fn(),
       maximize: vi.fn(),
       close: closeMock,
@@ -135,9 +146,10 @@ describe('TitleBar Component', () => {
 
   it('should fallback to fetch /api/window/close when close button is clicked in Web mode', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
       json: () => Promise.resolve({ success: true, action: 'close' }),
     });
-    global.fetch = fetchMock;
+    global.fetch = fetchMock as unknown as typeof fetch;
 
     element = document.createElement('title-bar') as TitleBar;
     document.body.appendChild(element);

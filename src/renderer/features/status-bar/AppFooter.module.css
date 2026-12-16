@@ -1,0 +1,40 @@
+.footer {
+  height: var(--statusbar-height);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-titlebar);
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.dot {
+  color: var(--text-faint);
+}
+
+.sliderWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.slider {
+  width: 68px;
+  accent-color: var(--color-accent);
+  cursor: pointer;
+}
+
+.appBadge {
+  color: var(--text-secondary);
+  font-weight: 500;
+}

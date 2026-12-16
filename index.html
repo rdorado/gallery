@@ -1,17 +1,23 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en" class="dark" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Gallery — Electron Lit Application</title>
-    <link rel="icon" type="image/png" href="/icon.png" />
-    <link rel="stylesheet" href="/style.css" />
+    <title>Gallery</title>
+    <meta
+      name="description"
+      content="Gallery is a lightweight, Electron-inspired local media browser designed for viewing, inspecting, and organizing local image collections with high performance and desktop ergonomics."
+    />
+    <meta property="og:title" content="Gallery" />
+    <meta
+      property="og:description"
+      content="Gallery is a lightweight, Electron-inspired local media browser designed for viewing, inspecting, and organizing local image collections with high performance and desktop ergonomics."
+    />
+    <link rel="icon" type="image/png" href="./icon.png" />
+    <link rel="stylesheet" href="./bundle.css" />
   </head>
-  <body class="bg-slate-950 text-slate-100 m-0 p-0 overflow-hidden h-screen w-screen">
+  <body>
     <my-app></my-app>
-    <script type="module" src="/bundle.js"></script>
+    <script type="module" src="./bundle.js"></script>
   </body>
 </html>
-
-
-

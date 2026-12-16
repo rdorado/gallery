@@ -1,0 +1,63 @@
+:root {
+  /* Typography */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Inter, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --text-2xs: 10px;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+
+  /* Spacing scale */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* Radii */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-full: 9999px;
+
+  /* Layout metrics */
+  --titlebar-height: 36px;
+  --statusbar-height: 28px;
+  --sidebar-width: 256px;
+  --inspector-width: 320px;
+
+  /* Z-index layers */
+  --z-sticky: 20;
+  --z-dropdown: 30;
+  --z-context: 50;
+  --z-modal: 60;
+  --z-toast: 70;
+
+  /* Motion */
+  --transition-fast: 140ms cubic-bezier(0.2, 0, 0, 1);
+  --transition-normal: 200ms cubic-bezier(0.2, 0, 0, 1);
+
+  /* Shared semantic colors */
+  --color-accent: #6366f1;
+  --color-accent-hover: #4f46e5;
+  --color-accent-soft: rgba(99, 102, 241, 0.18);
+  --color-accent-border: rgba(99, 102, 241, 0.55);
+  --color-accent-text: #a5b4fc;
+
+  --color-amber: #fbbf24;
+  --color-amber-soft: rgba(251, 191, 36, 0.16);
+  --color-emerald: #34d399;
+  --color-emerald-soft: rgba(52, 211, 153, 0.16);
+  --color-rose: #fb7185;
+  --color-rose-solid: #e11d48;
+  --color-rose-soft: rgba(244, 63, 94, 0.18);
+  --color-cyan: #22d3ee;
+  --color-purple: #c084fc;
+}

@@ -1,8 +1,16 @@
 module.exports = {
   packagerConfig: {
+    icon: './icon.png',
     asar: {
-      unpack: "{public/**}"
+      unpack: '{dist/assets/**,dist/electron/main/workers/**}',
     },
+    ignore: [
+      /^\/src\/renderer/,
+      /^\/electron/,
+      /^\/tests/,
+      /^\/\.git/,
+      /^\/gallery\.db/,
+    ],
   },
   rebuildConfig: {},
   makers: [
@@ -16,8 +24,8 @@ module.exports = {
         options: {
           maintainer: 'Ruben Dorado <ruben.dorados@gmail.com>',
           homepage: 'https://rubendorado.com',
-          icon: './icon.png'
-        }
+          icon: './icon.png',
+        },
       },
     },
   ],
