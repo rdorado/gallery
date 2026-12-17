@@ -7,10 +7,8 @@ export interface UiState {
   layoutMode: ViewMode;
   sortOption: SortOption;
   searchQuery: string;
-  formatFilter: string;
   tagFilters: string[];
   tagInputFilter: string;
-  filterPanelOpen: boolean;
   sidebarCollapsed: boolean;
   gridColumns: number;
   theme: ThemeMode;
@@ -23,12 +21,10 @@ export interface UiState {
   setLayoutMode: (mode: ViewMode) => void;
   setSortOption: (sort: SortOption) => void;
   setSearchQuery: (query: string) => void;
-  setFormatFilter: (format: string) => void;
   setTagInputFilter: (query: string) => void;
   addTagFilter: (tag: string) => void;
   removeTagFilter: (tag: string) => void;
   clearTagFilters: () => void;
-  toggleFilterPanel: () => void;
   toggleSidebar: () => void;
   setGridColumns: (cols: number) => void;
   toggleTheme: () => void;
@@ -40,10 +36,8 @@ const createInitialUiData = () => ({
   layoutMode: 'grid' as ViewMode,
   sortOption: 'name-asc' as SortOption,
   searchQuery: '',
-  formatFilter: 'ALL',
   tagFilters: [] as string[],
   tagInputFilter: '',
-  filterPanelOpen: true,
   sidebarCollapsed: false,
   gridColumns: 4,
   theme: getInitialTheme(),
@@ -59,7 +53,6 @@ export const uiStore = createStore<UiState>((set) => ({
   setLayoutMode: (layoutMode) => set({ layoutMode }),
   setSortOption: (sortOption) => set({ sortOption }),
   setSearchQuery: (searchQuery) => set({ searchQuery }),
-  setFormatFilter: (formatFilter) => set({ formatFilter: formatFilter.toUpperCase() }),
   setTagInputFilter: (tagInputFilter) =>
     set({ tagInputFilter: tagInputFilter.toLowerCase().trim().replace(/^#/, '') }),
 
@@ -84,7 +77,6 @@ export const uiStore = createStore<UiState>((set) => ({
     }),
 
   clearTagFilters: () => set({ tagFilters: [], tagInputFilter: '' }),
-  toggleFilterPanel: () => set((state) => ({ filterPanelOpen: !state.filterPanelOpen })),
   toggleSidebar: () => set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
   setGridColumns: (gridColumns) =>
     set({ gridColumns: Math.max(2, Math.min(6, Math.round(gridColumns))) }),

@@ -6,6 +6,12 @@ import type {
   GalleryItemCategory,
   ImageCardItem,
   ImageTagRelation,
+  PaginatedImagesQuery,
+  PaginatedImagesResult,
+  ReconciliationSummary,
+  SyncEventPayload,
+  ThumbnailBatchResponse,
+  ThumbnailRequestItem,
   UploadFilePayload,
 } from './domain.js';
 
@@ -30,7 +36,12 @@ export interface FavoritesResponse {
 export interface ImageProcessTask {
   type: 'extract-metadata' | 'generate-thumbnail' | 'python-pipeline';
   filePath: string;
-  options?: Record<string, unknown>;
+  outputPath?: string;
+  options?: {
+    maxDimension?: number;
+    quality?: number;
+    format?: 'webp';
+  };
 }
 
 export interface ImageProcessResult {
@@ -39,7 +50,9 @@ export interface ImageProcessResult {
   height?: number;
   dimensions?: string;
   sizeBytes?: number;
+  byteSize?: number;
   format?: string;
+  outputPath?: string;
   error?: string;
 }
 
@@ -57,20 +70,43 @@ export interface ElectronAPI {
   saveFolders: (folders: FolderItem[]) => Promise<FolderItem[]>;
   deleteFolder: (id: string) => Promise<FolderItem[]>;
   getImages: (folder?: string, subfolder?: string) => Promise<ImageCardItem[]>;
-  uploadImages: (payload: { folder: string; subfolder?: string; files: UploadFilePayload[] }) => Promise<ImageCardItem[]>;
+  queryImages: (query: PaginatedImagesQuery) => Promise<PaginatedImagesResult>;
+  reconcileLibrary: (folderId?: string) => Promise<ReconciliationSummary>;
+  uploadImages: (payload: {
+    folder: string;
+    subfolder?: string;
+    files: UploadFilePayload[];
+  }) => Promise<ImageCardItem[]>;
+
+  // Thumbnail pipeline & cache
+  requestThumbnails: (
+    items: ThumbnailRequestItem[],
+    navigationEpoch?: number
+  ) => Promise<ThumbnailBatchResponse>;
+  cancelThumbnailTasks: (imageIds?: string[]) => Promise<void>;
+  invalidateThumbnailCache: (imageId?: string) => Promise<void>;
+
+  // Incremental filesystem & thumbnail sync events
+  onSyncEvent?: (callback: (event: SyncEventPayload) => void) => () => void;
 
   // Galleries
   getGalleries: () => Promise<GalleryItemCategory[]>;
   saveGalleries: (galleries: GalleryItemCategory[]) => Promise<GalleryItemCategory[]>;
   deleteGallery: (id: string) => Promise<GalleryItemCategory[]>;
   getGalleryRelations: () => Promise<GalleryImageRelation[]>;
-  addGalleryImageRelation: (galleryName: string, image: Pick<ImageCardItem, 'id' | 'name' | 'folderName' | 'src'>) => Promise<void>;
+  addGalleryImageRelation: (
+    galleryName: string,
+    image: Pick<ImageCardItem, 'id' | 'name' | 'folderName' | 'src'>
+  ) => Promise<void>;
   removeGalleryImageRelation: (galleryName: string, imageId: string) => Promise<void>;
 
   // Tags
   getAllImageTags: () => Promise<ImageTagRelation[]>;
   getImageTags: (imageId: string) => Promise<string[]>;
-  addImageTag: (tagName: string, image: Pick<ImageCardItem, 'id' | 'name' | 'folderName' | 'src'>) => Promise<string[]>;
+  addImageTag: (
+    tagName: string,
+    image: Pick<ImageCardItem, 'id' | 'name' | 'folderName' | 'src'>
+  ) => Promise<string[]>;
   removeImageTag: (tagName: string, imageId: string) => Promise<string[]>;
 
   // Favorites

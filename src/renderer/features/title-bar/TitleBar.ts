@@ -1,9 +1,7 @@
 import { LitElement, html } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { renderIcon } from '../../components/Icon/Icon.js';
-import { isElectronRuntime, platformBridge, resolveIconSrc } from '../../services/bridge.js';
-import { galleryStore } from '../../stores/galleryStore.js';
-import { libraryStore } from '../../stores/libraryStore.js';
+import { isElectronRuntime, platformBridge } from '../../services/bridge.js';
 import { StoreController } from '../../stores/storeController.js';
 import { uiStore } from '../../stores/uiStore.js';
 import styles from './TitleBar.module.css';
@@ -15,16 +13,7 @@ export class TitleBar extends LitElement {
 
   private uiState = new StoreController(this, uiStore, (s) => ({
     theme: s.theme,
-  }));
-
-  private libraryState = new StoreController(this, libraryStore, (s) => ({
-    activeView: s.activeView,
-    selectedFolderName: s.selectedFolderName,
-    selectedSubfolderName: s.selectedSubfolderName,
-  }));
-
-  private galleryState = new StoreController(this, galleryStore, (s) => ({
-    selectedGalleryName: s.selectedGalleryName,
+    searchQuery: s.searchQuery,
   }));
 
   protected createRenderRoot() {
@@ -34,6 +23,7 @@ export class TitleBar extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     void this.syncInitialWindowState();
+    window.addEventListener('keydown', this.handleGlobalShortcut);
     this.unsubscribeWindowState = platformBridge.onWindowStateChanged((maximized) => {
       this.isMaximized = maximized;
       uiStore.getState().setWindowMaximized(maximized);
@@ -42,8 +32,18 @@ export class TitleBar extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    window.removeEventListener('keydown', this.handleGlobalShortcut);
     this.unsubscribeWindowState?.();
   }
+
+  private handleGlobalShortcut = (e: KeyboardEvent) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      const input = this.querySelector('#search-input') as HTMLInputElement | null;
+      input?.focus();
+      input?.select();
+    }
+  };
 
   private async syncInitialWindowState() {
     const status = await platformBridge.getWindowStatus();
@@ -51,18 +51,16 @@ export class TitleBar extends LitElement {
     uiStore.getState().setWindowMaximized(this.isMaximized);
   }
 
-  private getWindowTitle(): string {
-    const { activeView, selectedFolderName, selectedSubfolderName } = this.libraryState.value;
-    const { selectedGalleryName } = this.galleryState.value;
-
-    if (activeView === 'favorites') return 'Gallery — Starred Favorites';
-    if (activeView === 'gallery' && selectedGalleryName) return `Gallery — ${selectedGalleryName}`;
-    if (activeView === 'folder' && selectedFolderName) {
-      return selectedSubfolderName
-        ? `Gallery — ${selectedFolderName} / ${selectedSubfolderName}`
-        : `Gallery — ${selectedFolderName}`;
-    }
-    return 'Gallery — All Images';
+  private handleSearchInput(e: Event) {
+    const query = (e.target as HTMLInputElement).value;
+    uiStore.getState().setSearchQuery(query);
+    window.dispatchEvent(
+      new CustomEvent('search-query-changed', {
+        detail: { query },
+        bubbles: true,
+        composed: true,
+      })
+    );
   }
 
   private showWebToast(message: string) {
@@ -119,24 +117,27 @@ export class TitleBar extends LitElement {
   }
 
   render() {
-    void this.uiState.value;
+    const { searchQuery } = this.uiState.value;
     const maxTitle = this.isMaximized ? 'Restore Window' : 'Maximize Window';
 
     return html`
       <div class="${styles.titlebar}">
-        <div class="${styles.leftGroup}">
-          <div class="${styles.brand}">
-            <img
-              src="${resolveIconSrc()}"
-              alt="Gallery Icon"
-              class="${styles.brandIcon}"
-              referrerPolicy="no-referrer"
+        <div class="${styles.leftSpacer}"></div>
+
+        <div class="${styles.centerSearch}">
+          <div class="${styles.searchWrap}">
+            <span class="${styles.searchIcon}">${renderIcon('search', '', 14)}</span>
+            <input
+              id="search-input"
+              type="text"
+              class="${styles.searchInput}"
+              placeholder="Search images by filename, folder, tags..."
+              .value=${searchQuery}
+              @input=${this.handleSearchInput}
             />
-            <span class="${styles.brandName}">Gallery</span>
+            <span class="${styles.shortcutBadge}">Ctrl+F</span>
           </div>
         </div>
-
-        <div class="${styles.centerTitle}">${this.getWindowTitle()}</div>
 
         <div class="${styles.rightGroup}">
           <div class="${styles.controls}">

@@ -5,7 +5,12 @@ import { pathToFileURL } from 'url';
 import { configureDbPath } from '../../src/shared/database/db.js';
 import { registerAllIpcHandlers } from './ipc/index.js';
 import { getImagesBaseDir, resolveSafePath } from './services/fileScanner.js';
+import { galleryDataService } from './services/galleryDataService.js';
 import { imageWorkerHost } from './services/imageWorkerHost.js';
+import {
+  configureThumbnailCacheDir,
+  thumbnailCacheService,
+} from './services/thumbnailCacheService.js';
 import { createMainWindow } from './windowManager.js';
 
 protocol.registerSchemesAsPrivileged([
@@ -23,10 +28,22 @@ protocol.registerSchemesAsPrivileged([
 function registerMediaProtocol(): void {
   const baseDir = getImagesBaseDir();
 
-  protocol.handle('media', (request) => {
+  protocol.handle('media', async (request) => {
     try {
       const parsed = new URL(request.url);
-      if (parsed.hostname === 'local') {
+      if (parsed.hostname === 'thumb') {
+        const cacheKey = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+        const buffer = await thumbnailCacheService.getCachedThumbnailBuffer(cacheKey);
+        if (buffer) {
+          return new Response(new Uint8Array(buffer), {
+            status: 200,
+            headers: {
+              'Content-Type': 'image/webp',
+              'Cache-Control': 'public, max-age=31536000, immutable',
+            },
+          });
+        }
+      } else if (parsed.hostname === 'local') {
         const relSegments = decodeURIComponent(parsed.pathname)
           .split('/')
           .filter(Boolean);
@@ -57,12 +74,14 @@ if (!singleInstanceLock) {
   });
 
   void app.whenReady().then(() => {
-    const userDataDb = path.join(app.getPath('userData'), 'gallery.db');
-    configureDbPath(userDataDb);
+    const userDataDir = app.getPath('userData');
+    configureDbPath(path.join(userDataDir, 'gallery.db'));
+    configureThumbnailCacheDir(path.join(userDataDir, 'thumb-cache'));
 
     registerMediaProtocol();
     registerAllIpcHandlers();
     createMainWindow();
+    void galleryDataService.initialize();
 
     app.on('activate', () => {
       createMainWindow();
@@ -76,6 +95,7 @@ if (!singleInstanceLock) {
   });
 
   app.on('before-quit', () => {
+    void galleryDataService.shutdown();
     void imageWorkerHost.terminate();
   });
 }

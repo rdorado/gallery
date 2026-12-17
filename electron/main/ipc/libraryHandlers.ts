@@ -1,25 +1,39 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron';
-import {
-  deleteFolderById,
-  getAllFolders,
-  getFavoriteImageIds,
-  saveAllFolders,
-} from '../../../src/shared/database/db.js';
-import type { FolderItem, UploadFilePayload } from '../../../src/shared/types/domain.js';
+import { getFavoriteImageIds } from '../../../src/shared/database/db.js';
+import type {
+  FolderItem,
+  PaginatedImagesQuery,
+  ThumbnailRequestItem,
+  UploadFilePayload,
+} from '../../../src/shared/types/domain.js';
 import type { ImageProcessTask } from '../../../src/shared/types/ipc.js';
 import {
-  deleteFolderFromDisk,
   saveUploadedImages,
   scanExternalDirectory,
-  scanFoldersFromDisk,
   scanImagesFromDisk,
 } from '../services/fileScanner.js';
+import { galleryDataService } from '../services/galleryDataService.js';
 import { imageWorkerHost } from '../services/imageWorkerHost.js';
 import { IPC_CHANNELS } from './channels.js';
 
-let foldersHydrated = false;
+let syncSubscribed = false;
+
+function ensureSyncBroadcast(): void {
+  if (syncSubscribed) return;
+  syncSubscribed = true;
+
+  galleryDataService.subscribeSyncEvents((payload) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(IPC_CHANNELS.LIBRARY_SYNC_EVENT, payload);
+      }
+    }
+  });
+}
 
 export function registerLibraryHandlers(): void {
+  ensureSyncBroadcast();
+
   ipcMain.handle(IPC_CHANNELS.LIBRARY_OPEN_DIALOG, async (event) => {
     const owner = BrowserWindow.fromWebContents(event.sender);
     const result = owner
@@ -30,41 +44,26 @@ export function registerLibraryHandlers(): void {
       return null;
     }
 
-    return scanExternalDirectory(result.filePaths[0]);
+    const imported = scanExternalDirectory(result.filePaths[0]);
+    return galleryDataService.registerDirectoryImport(imported);
   });
 
   ipcMain.handle(IPC_CHANNELS.LIBRARY_GET_FOLDERS, async () => {
-    let folders = await getAllFolders();
-    if (!foldersHydrated && folders.length === 0) {
-      foldersHydrated = true;
-      const diskFolders = scanFoldersFromDisk();
-      if (diskFolders.length > 0) {
-        await saveAllFolders(diskFolders);
-        folders = diskFolders;
-      }
-    }
-    return folders;
+    return galleryDataService.getFolders();
   });
 
   ipcMain.handle(IPC_CHANNELS.LIBRARY_SAVE_FOLDERS, async (_event, folders: unknown) => {
     if (!Array.isArray(folders)) {
       throw new Error('Invalid folders payload');
     }
-    foldersHydrated = true;
-    await saveAllFolders(folders as FolderItem[]);
-    return folders as FolderItem[];
+    return galleryDataService.saveFolders(folders as FolderItem[]);
   });
 
   ipcMain.handle(IPC_CHANNELS.LIBRARY_DELETE_FOLDER, async (_event, id: unknown) => {
     if (typeof id !== 'string' || !id.trim()) {
       throw new Error('Folder ID is required');
     }
-    const dbFolders = await getAllFolders();
-    const target = dbFolders.find((f) => f.id === id);
-    if (target) {
-      deleteFolderFromDisk(target.name);
-    }
-    return deleteFolderById(id);
+    return galleryDataService.deleteFolder(id);
   });
 
   ipcMain.handle(
@@ -72,6 +71,21 @@ export function registerLibraryHandlers(): void {
     async (_event, folder?: unknown, subfolder?: unknown) => {
       const folderArg = typeof folder === 'string' && folder.trim() ? folder : undefined;
       const subfolderArg = typeof subfolder === 'string' && subfolder.trim() ? subfolder : undefined;
+
+      // Ensure background indexing/reconciliation has populated SQLite first
+      await galleryDataService.initialize();
+      const page = await galleryDataService.queryImages({
+        activeView: folderArg ? 'folder' : 'all',
+        folderName: folderArg ?? null,
+        subfolderName: subfolderArg ?? null,
+        offset: 0,
+        limit: 500,
+      });
+
+      if (page.items.length > 0) {
+        return page.items;
+      }
+
       const images = scanImagesFromDisk(folderArg, subfolderArg);
       const { ids, names } = await getFavoriteImageIds();
       return images.map((img) => ({
@@ -80,6 +94,21 @@ export function registerLibraryHandlers(): void {
       }));
     }
   );
+
+  ipcMain.handle(
+    IPC_CHANNELS.LIBRARY_QUERY_IMAGES,
+    async (_event, query: PaginatedImagesQuery) => {
+      if (!query || typeof query !== 'object') {
+        return galleryDataService.queryImages({ activeView: 'all', offset: 0, limit: 100 });
+      }
+      return galleryDataService.queryImages(query);
+    }
+  );
+
+  ipcMain.handle(IPC_CHANNELS.LIBRARY_RECONCILE, async (_event, folderId?: unknown) => {
+    const idArg = typeof folderId === 'string' && folderId.trim() ? folderId : undefined;
+    return galleryDataService.reconcile(idArg);
+  });
 
   ipcMain.handle(
     IPC_CHANNELS.LIBRARY_UPLOAD_IMAGES,
@@ -93,6 +122,31 @@ export function registerLibraryHandlers(): void {
       return saveUploadedImages(payload.folder, payload.subfolder, payload.files);
     }
   );
+
+  ipcMain.handle(
+    IPC_CHANNELS.THUMBNAIL_REQUEST_BATCH,
+    async (
+      _event,
+      payload: { items?: ThumbnailRequestItem[]; navigationEpoch?: number }
+    ) => {
+      if (!payload || !Array.isArray(payload.items)) {
+        return { results: [] };
+      }
+      return galleryDataService.requestThumbnails(payload.items, payload.navigationEpoch);
+    }
+  );
+
+  ipcMain.handle(IPC_CHANNELS.THUMBNAIL_CANCEL, async (_event, imageIds?: unknown) => {
+    const list = Array.isArray(imageIds)
+      ? imageIds.filter((id): id is string => typeof id === 'string')
+      : undefined;
+    galleryDataService.cancelThumbnailTasks(list);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.THUMBNAIL_INVALIDATE, async (_event, imageId?: unknown) => {
+    const idArg = typeof imageId === 'string' && imageId.trim() ? imageId : undefined;
+    await galleryDataService.invalidateThumbnailCache(idArg);
+  });
 
   ipcMain.handle(IPC_CHANNELS.WORKER_PROCESS_IMAGE, async (_event, task: ImageProcessTask) => {
     if (!task || typeof task.filePath !== 'string') {

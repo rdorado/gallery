@@ -2,14 +2,14 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import {
-  deleteFolderFromDisk,
   saveUploadedImages,
   scanFoldersFromDisk,
   scanImagesFromDisk,
 } from './electron/main/services/fileScanner.js';
+import { galleryDataService } from './electron/main/services/galleryDataService.js';
+import { thumbnailCacheService } from './electron/main/services/thumbnailCacheService.js';
 import {
   cleanDatabase,
-  deleteFolderById,
   deleteGalleryById,
   getAllFavorites,
   getAllFolders,
@@ -99,12 +99,7 @@ app.post('/api/folders', async (req, res) => {
 
 app.delete('/api/folders/:id', async (req, res) => {
   try {
-    const dbFolders = await getAllFolders();
-    const target = dbFolders.find((f) => f.id === req.params.id);
-    if (target) {
-      deleteFolderFromDisk(target.name);
-    }
-    const folders = await deleteFolderById(req.params.id);
+    const folders = await galleryDataService.deleteFolder(req.params.id);
     res.json({ success: true, folders });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
@@ -242,7 +237,9 @@ app.delete('/api/image-tags', async (req, res) => {
 
 app.post('/api/reset-db', async (_req, res) => {
   try {
+    await galleryDataService.shutdown();
     await cleanDatabase();
+    await thumbnailCacheService.clearAll();
     res.json({ success: true, message: 'Database cleaned successfully' });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
@@ -304,6 +301,94 @@ app.get('/api/images', async (req, res) => {
     const message = err instanceof Error ? err.message : String(err);
     res.status(500).json({ success: false, error: message });
   }
+});
+
+app.post('/api/images/query', async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const result = await galleryDataService.queryImages({
+      activeView: body.activeView || 'all',
+      folderId: body.folderId ?? null,
+      folderName: body.folderName ?? null,
+      subfolderName: body.subfolderName ?? null,
+      galleryId: body.galleryId ?? null,
+      galleryName: body.galleryName ?? null,
+      searchQuery: typeof body.searchQuery === 'string' ? body.searchQuery : '',
+      formatFilter: typeof body.formatFilter === 'string' ? body.formatFilter : 'ALL',
+      tagFilters: Array.isArray(body.tagFilters) ? body.tagFilters : [],
+      tagInputFilter: typeof body.tagInputFilter === 'string' ? body.tagInputFilter : '',
+      sortOption: body.sortOption || 'name-asc',
+      offset: typeof body.offset === 'number' ? body.offset : 0,
+      limit: typeof body.limit === 'number' ? body.limit : 100,
+    });
+    res.json({ success: true, ...result });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(500).json({ success: false, error: message });
+  }
+});
+
+app.post('/api/reconcile', async (req, res) => {
+  try {
+    const folderId =
+      req.body && typeof req.body.folderId === 'string' ? req.body.folderId : undefined;
+    const summary = await galleryDataService.reconcile(folderId);
+    res.json({ success: true, summary });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(500).json({ success: false, error: message });
+  }
+});
+
+app.post('/api/thumbnails/request', async (req, res) => {
+  try {
+    const { items, navigationEpoch } = req.body || {};
+    if (!Array.isArray(items)) {
+      return res.status(400).json({ success: false, error: 'items array required' });
+    }
+    const response = await galleryDataService.requestThumbnails(items, navigationEpoch);
+    return res.json({ success: true, ...response });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ success: false, error: message });
+  }
+});
+
+app.post('/api/thumbnails/cancel', (req, res) => {
+  const imageIds = Array.isArray(req.body?.imageIds) ? req.body.imageIds : undefined;
+  const cancelled = galleryDataService.cancelThumbnailTasks(imageIds);
+  res.json({ success: true, cancelled });
+});
+
+app.get('/api/thumbnails/:cacheKey', async (req, res) => {
+  try {
+    const buf = await thumbnailCacheService.getCachedThumbnailBuffer(req.params.cacheKey);
+    if (!buf) {
+      return res.status(404).send('Thumbnail not found');
+    }
+    res.set('Content-Type', 'image/webp');
+    res.set('Cache-Control', 'public, max-age=31536000, immutable');
+    return res.send(buf);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ success: false, error: message });
+  }
+});
+
+app.get('/api/events', (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+  res.write(': connected\n\n');
+
+  const unsub = galleryDataService.subscribeSyncEvents((payload) => {
+    res.write(`event: sync\ndata: ${JSON.stringify(payload)}\n\n`);
+  });
+
+  req.on('close', () => {
+    unsub();
+  });
 });
 
 app.post('/api/upload-images', (req, res) => {

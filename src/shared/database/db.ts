@@ -10,6 +10,7 @@ import type {
   ImageTagRelation,
   SubfolderItem,
 } from '../types/domain.js';
+import { runMigrations } from './migrations.js';
 
 export type { FolderItem, SubfolderItem, GalleryItemCategory };
 
@@ -22,7 +23,7 @@ export const DEFAULT_GALLERIES: GalleryItemCategory[] = [
   { id: 'gal-4', name: 'Fine Art Portfolio', itemCount: 3, colorClass: 'text-purple-400' },
 ];
 
-type SqliteDb = Database<sqlite3.Database, sqlite3.Statement>;
+export type SqliteDb = Database<sqlite3.Database, sqlite3.Statement>;
 
 let dbPromise: Promise<SqliteDb> | null = null;
 let configuredDbPath: string | null = null;
@@ -47,6 +48,8 @@ export async function ensureTables(db: SqliteDb): Promise<void> {
   await db.exec(`
     PRAGMA foreign_keys = ON;
     PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = NORMAL;
+    PRAGMA busy_timeout = 5000;
 
     CREATE TABLE IF NOT EXISTS folders (
       id TEXT PRIMARY KEY,
@@ -102,6 +105,8 @@ export async function ensureTables(db: SqliteDb): Promise<void> {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
   `);
+
+  await runMigrations(db);
 }
 
 function resolveDatabasePath(): string {
@@ -161,7 +166,7 @@ export async function getDb(overridePath?: string): Promise<SqliteDb> {
   return instance;
 }
 
-async function runInTransaction<T>(
+export async function runInTransaction<T>(
   db: SqliteDb,
   operation: () => Promise<T>
 ): Promise<T> {
@@ -207,7 +212,6 @@ export async function getAllFolders(customDb?: SqliteDb): Promise<FolderItem[]> 
   }>>('SELECT * FROM folders ORDER BY sort_order ASC');
 
   if (!rows || rows.length === 0) {
-    await saveAllFolders(DEFAULT_FOLDERS, db);
     return DEFAULT_FOLDERS.map(ensureFolderInfo);
   }
 
@@ -244,9 +248,28 @@ export async function saveAllFolders(
   const nextLock = saveFoldersLock.then(async () => {
     const db = customDb || (await getDb());
     await runInTransaction(db, async () => {
-      await db.run('DELETE FROM folders');
+      if (folders.length === 0) {
+        await db.run('DELETE FROM folders');
+        return;
+      }
+
+      // Upsert existing/new folders without wiping rows so ON DELETE CASCADE preserves indexed images & tags
+      const placeholders = folders.map(() => '?').join(',');
+      await db.run(
+        `DELETE FROM folders WHERE id NOT IN (${placeholders})`,
+        ...folders.map((f) => f.id)
+      );
+
       const stmt = await db.prepare(
-        'INSERT INTO folders (id, name, path, item_count, expanded, subfolders_json, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        `INSERT INTO folders (id, name, path, item_count, expanded, subfolders_json, sort_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           path = excluded.path,
+           item_count = excluded.item_count,
+           expanded = excluded.expanded,
+           subfolders_json = excluded.subfolders_json,
+           sort_order = excluded.sort_order`
       );
       try {
         for (let i = 0; i < folders.length; i++) {
@@ -321,9 +344,25 @@ export async function saveAllGalleries(
   const nextLock = saveGalleriesLock.then(async () => {
     const db = customDb || (await getDb());
     await runInTransaction(db, async () => {
-      await db.run('DELETE FROM galleries');
+      if (galleries.length === 0) {
+        await db.run('DELETE FROM galleries');
+        return;
+      }
+
+      const placeholders = galleries.map(() => '?').join(',');
+      await db.run(
+        `DELETE FROM galleries WHERE id NOT IN (${placeholders})`,
+        ...galleries.map((g) => g.id)
+      );
+
       const stmt = await db.prepare(
-        'INSERT INTO galleries (id, name, item_count, color_class, sort_order) VALUES (?, ?, ?, ?, ?)'
+        `INSERT INTO galleries (id, name, item_count, color_class, sort_order)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           item_count = excluded.item_count,
+           color_class = excluded.color_class,
+           sort_order = excluded.sort_order`
       );
       try {
         for (let i = 0; i < galleries.length; i++) {
@@ -355,9 +394,22 @@ export async function deleteGalleryById(
   return getAllGalleries(db);
 }
 
-async function ensureImageFolderRecord(
+export async function ensureImageFolderRecord(
   db: SqliteDb,
-  image: { id: string; name: string; folderName?: string; src?: string }
+  image: {
+    id: string;
+    name: string;
+    folderName?: string;
+    src?: string;
+    absolutePath?: string;
+    subfolderName?: string;
+    dimensions?: string;
+    format?: string;
+    sizeBytes?: number;
+    mtimeMs?: number;
+    width?: number;
+    height?: number;
+  }
 ): Promise<string> {
   const folderName = image.folderName || 'General';
   const defaultFolderId = `f-${folderName}`.replace(/[^a-zA-Z0-9-]/g, '_');
@@ -385,17 +437,41 @@ async function ensureImageFolderRecord(
   }
 
   const relativePath = image.src || `/images/${folderName}/${image.name}`;
+  const ext = path.extname(image.name).toLowerCase();
+  const format = image.format || ext.replace('.', '').toUpperCase() || 'PNG';
+
   await db.run(
-    `INSERT INTO images (id, name, relative_path, folder_id)
-     VALUES (?, ?, ?, ?)
+    `INSERT INTO images (
+       id, name, relative_path, folder_id, absolute_path, extension,
+       size_bytes, mtime_ms, width, height, dimensions, format, subfolder_name, indexing_status
+     )
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Indexed')
      ON CONFLICT(id) DO UPDATE SET
        name = excluded.name,
-       relative_path = excluded.relative_path,
-       folder_id = excluded.folder_id`,
+       relative_path = COALESCE(excluded.relative_path, images.relative_path),
+       folder_id = COALESCE(excluded.folder_id, images.folder_id),
+       absolute_path = COALESCE(excluded.absolute_path, images.absolute_path),
+       extension = COALESCE(excluded.extension, images.extension),
+       size_bytes = CASE WHEN excluded.size_bytes > 0 THEN excluded.size_bytes ELSE images.size_bytes END,
+       mtime_ms = CASE WHEN excluded.mtime_ms > 0 THEN excluded.mtime_ms ELSE images.mtime_ms END,
+       width = COALESCE(excluded.width, images.width),
+       height = COALESCE(excluded.height, images.height),
+       dimensions = COALESCE(excluded.dimensions, images.dimensions),
+       format = COALESCE(excluded.format, images.format),
+       subfolder_name = COALESCE(excluded.subfolder_name, images.subfolder_name)`,
     image.id,
     image.name,
     relativePath,
-    finalFolderId
+    finalFolderId,
+    image.absolutePath || null,
+    ext || null,
+    image.sizeBytes ?? 0,
+    image.mtimeMs ?? 0,
+    image.width ?? null,
+    image.height ?? null,
+    image.dimensions || null,
+    format,
+    image.subfolderName || null
   );
 
   return finalFolderId;
@@ -644,6 +720,7 @@ export async function getAllFavorites(
 export async function cleanDatabase(customDb?: SqliteDb): Promise<void> {
   const db = customDb || (await getDb());
   await db.exec(`
+    DELETE FROM thumbnails;
     DELETE FROM gallery_image;
     DELETE FROM image_tags;
     DELETE FROM favorites;

@@ -3,7 +3,9 @@ import type {
   ActiveViewType,
   FolderItem,
   ImageCardItem,
+  PaginatedImagesQuery,
   SubfolderItem,
+  SyncEventPayload,
 } from '../../shared/types/domain.js';
 import { platformBridge } from '../services/bridge.js';
 
@@ -15,6 +17,11 @@ export interface SidebarNotification {
 export interface LibraryState {
   folders: FolderItem[];
   allImages: ImageCardItem[];
+  totalCount: number;
+  totalSizeBytes: number;
+  hasMore: boolean;
+  isLoadingPage: boolean;
+  navigationEpoch: number;
   activeView: ActiveViewType;
   selectedFolderId: string | null;
   selectedSubfolderId: string | null;
@@ -44,6 +51,18 @@ export interface LibraryState {
   clearNotification: () => void;
   loadFolders: () => Promise<void>;
   loadImages: (folder?: string | null, subfolder?: string | null) => Promise<void>;
+  loadImagesPage: (query: PaginatedImagesQuery, reset?: boolean) => Promise<void>;
+  applySyncEvent: (event: SyncEventPayload) => void;
+  applyThumbnailBatchUpdates: (
+    updates: Array<{
+      imageId: string;
+      status: ImageCardItem['thumbnailStatus'];
+      thumbnailUrl?: string;
+      thumbnailKey?: string;
+      width?: number;
+      height?: number;
+    }>
+  ) => void;
   loadFavoriteCount: () => Promise<void>;
   persistFolders: () => Promise<void>;
   resetLibrary: () => void;
@@ -94,19 +113,45 @@ function updateSubfolderCountsRecursively(
 }
 
 function mergeImageLists(existing: ImageCardItem[], incoming: ImageCardItem[]): ImageCardItem[] {
-  const byName = new Map<string, ImageCardItem>();
+  const byId = new Map<string, ImageCardItem>();
   for (const img of existing) {
-    byName.set(img.name, img);
+    byId.set(img.id, img);
   }
   for (const img of incoming) {
-    byName.set(img.name, { ...img, isFavorite: Boolean(img.isFavorite) });
+    const prev = byId.get(img.id);
+    byId.set(img.id, {
+      ...(prev || {}),
+      ...img,
+      isFavorite: Boolean(img.isFavorite),
+    });
   }
-  return Array.from(byName.values());
+  return Array.from(byId.values());
+}
+
+function mergeExpandedState(
+  existingSubfolders: SubfolderItem[] | undefined,
+  incomingSubfolders: SubfolderItem[] | undefined
+): SubfolderItem[] | undefined {
+  if (!incomingSubfolders) return undefined;
+  const expandedMap = new Map((existingSubfolders || []).map((s) => [s.id, s]));
+  return incomingSubfolders.map((sf) => {
+    const prev = expandedMap.get(sf.id);
+    return {
+      ...sf,
+      expanded: prev ? prev.expanded : sf.expanded,
+      subfolders: mergeExpandedState(prev?.subfolders, sf.subfolders),
+    };
+  });
 }
 
 const initialLibraryData = {
   folders: [] as FolderItem[],
   allImages: [] as ImageCardItem[],
+  totalCount: 0,
+  totalSizeBytes: 0,
+  hasMore: false,
+  isLoadingPage: false,
+  navigationEpoch: 1,
   activeView: 'all' as ActiveViewType,
   selectedFolderId: null as string | null,
   selectedSubfolderId: null as string | null,
@@ -126,6 +171,9 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
   setAllImages: (allImages) =>
     set({
       allImages,
+      totalCount: allImages.length,
+      totalSizeBytes: allImages.reduce((sum, img) => sum + (img.sizeBytes || 0), 0),
+      hasMore: false,
       favoriteCount: allImages.filter((img) => img.isFavorite).length,
     }),
 
@@ -134,18 +182,21 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
       const merged = mergeImageLists(state.allImages, incoming);
       return {
         allImages: merged,
+        totalCount: Math.max(state.totalCount, merged.length),
+        totalSizeBytes: merged.reduce((sum, img) => sum + (img.sizeBytes || 0), 0),
         favoriteCount: merged.filter((img) => img.isFavorite).length,
       };
     }),
 
   setSelection: ({ activeView, folderId = null, subfolderId = null, folderName = null, subfolderName = null }) =>
-    set({
+    set((state) => ({
       activeView,
       selectedFolderId: folderId,
       selectedSubfolderId: subfolderId,
       selectedFolderName: folderName,
       selectedSubfolderName: subfolderName,
-    }),
+      navigationEpoch: state.navigationEpoch + 1,
+    })),
 
   toggleFolderExpand: (id) => {
     set((state) => ({
@@ -324,6 +375,166 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
       }
     } catch {
       // Ignore offline errors in test environments
+    }
+  },
+
+  loadImagesPage: async (query, reset = false) => {
+    if (get().isLoadingPage && !reset) return;
+    set({ isLoadingPage: true });
+    try {
+      const res = await platformBridge.queryImages(query);
+      if (res && Array.isArray(res.items)) {
+        set((state) => {
+          const nextImages = reset
+            ? res.items
+            : mergeImageLists(state.allImages, res.items);
+          return {
+            allImages: nextImages,
+            totalCount: res.totalCount ?? nextImages.length,
+            totalSizeBytes:
+              res.totalSizeBytes ??
+              nextImages.reduce((sum, img) => sum + (img.sizeBytes || 0), 0),
+            hasMore: Boolean(res.hasMore),
+            isLoadingPage: false,
+          };
+        });
+        return;
+      }
+    } catch {
+      // Offline / unit-test fallback
+    }
+    set({ isLoadingPage: false });
+  },
+
+  applyThumbnailBatchUpdates: (updates) => {
+    if (!Array.isArray(updates) || updates.length === 0) return;
+    const byId = new Map(updates.map((u) => [u.imageId, u]));
+    set((state) => {
+      let changed = false;
+      const nextImages = state.allImages.map((img) => {
+        const u = byId.get(img.id);
+        if (!u) return img;
+        changed = true;
+        return {
+          ...img,
+          thumbnailStatus: u.status,
+          thumbnailUrl: u.thumbnailUrl ?? img.thumbnailUrl,
+          thumbnailKey: u.thumbnailKey ?? img.thumbnailKey,
+          width: u.width ?? img.width,
+          height: u.height ?? img.height,
+          dimensions:
+            u.width && u.height ? `${u.width}×${u.height}` : img.dimensions,
+        };
+      });
+      return changed ? { allImages: nextImages } : state;
+    });
+  },
+
+  applySyncEvent: (event) => {
+    if (!event || !event.type) return;
+
+    if (event.type === 'folder-counts-updated' && Array.isArray(event.folders)) {
+      set((state) => {
+        const existingMap = new Map(state.folders.map((f) => [f.id, f]));
+        const nextFolders = event.folders!.map((incoming) => {
+          const prev = existingMap.get(incoming.id);
+          return {
+            ...incoming,
+            expanded: prev ? prev.expanded : incoming.expanded,
+            subfolders: mergeExpandedState(prev?.subfolders, incoming.subfolders),
+          };
+        });
+        return { folders: nextFolders };
+      });
+      return;
+    }
+
+    if (event.type === 'file-added' && event.image) {
+      set((state) => {
+        if (state.allImages.some((i) => i.id === event.image!.id)) {
+          return state;
+        }
+        return {
+          allImages: [...state.allImages, event.image!],
+          totalCount: state.totalCount + 1,
+          totalSizeBytes: state.totalSizeBytes + (event.image!.sizeBytes || 0),
+        };
+      });
+      return;
+    }
+
+    if (event.type === 'file-deleted' && event.imageId) {
+      set((state) => {
+        const removed = state.allImages.find((i) => i.id === event.imageId);
+        if (!removed) return state;
+        const nextImages = state.allImages.filter((i) => i.id !== event.imageId);
+        return {
+          allImages: nextImages,
+          totalCount: Math.max(0, state.totalCount - 1),
+          totalSizeBytes: Math.max(0, state.totalSizeBytes - (removed.sizeBytes || 0)),
+          favoriteCount: removed.isFavorite
+            ? Math.max(0, state.favoriteCount - 1)
+            : state.favoriteCount,
+        };
+      });
+      return;
+    }
+
+    if (event.type === 'file-modified' && (event.image || event.imageId)) {
+      const targetId = event.image?.id || event.imageId!;
+      set((state) => ({
+        allImages: state.allImages.map((img) =>
+          img.id === targetId
+            ? {
+                ...img,
+                ...(event.image || {}),
+                thumbnailStatus: event.thumbnailStatus || 'Invalidated',
+                thumbnailUrl: undefined,
+                thumbnailKey: undefined,
+              }
+            : img
+        ),
+      }));
+      return;
+    }
+
+    if (event.type === 'file-renamed' && event.image) {
+      const matchId = event.oldImageId || event.imageId || event.image.id;
+      set((state) => ({
+        allImages: state.allImages.map((img) =>
+          img.id === matchId
+            ? {
+                ...img,
+                ...event.image!,
+                id: event.image!.id,
+              }
+            : img
+        ),
+      }));
+      return;
+    }
+
+    if (event.type === 'thumbnail-ready' && event.imageId) {
+      get().applyThumbnailBatchUpdates([
+        {
+          imageId: event.imageId,
+          status: 'Ready',
+          thumbnailUrl: event.thumbnailUrl,
+          thumbnailKey: event.thumbnailKey,
+          width: event.width,
+          height: event.height,
+        },
+      ]);
+      return;
+    }
+
+    if (event.type === 'thumbnail-failed' && event.imageId) {
+      get().applyThumbnailBatchUpdates([
+        {
+          imageId: event.imageId,
+          status: 'Failed',
+        },
+      ]);
     }
   },
 

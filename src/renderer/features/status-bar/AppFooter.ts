@@ -13,7 +13,6 @@ export class AppFooter extends LitElement {
     layoutMode: s.layoutMode,
     sortOption: s.sortOption,
     searchQuery: s.searchQuery,
-    formatFilter: s.formatFilter,
     tagFilters: s.tagFilters,
     tagInputFilter: s.tagInputFilter,
     gridColumns: s.gridColumns,
@@ -21,6 +20,10 @@ export class AppFooter extends LitElement {
 
   private libraryState = new StoreController(this, libraryStore, (s) => ({
     allImages: s.allImages,
+    totalCount: s.totalCount,
+    totalSizeBytes: s.totalSizeBytes,
+    hasMore: s.hasMore,
+    folders: s.folders,
     activeView: s.activeView,
     selectedFolderId: s.selectedFolderId,
     selectedFolderName: s.selectedFolderName,
@@ -65,21 +68,28 @@ export class AppFooter extends LitElement {
       galleryRelations: gal.galleryRelations,
       tagRelations: gal.tagRelations,
       searchQuery: ui.searchQuery,
-      formatFilter: ui.formatFilter,
       tagFilters: ui.tagFilters,
       tagInputFilter: ui.tagInputFilter,
       sortOption: ui.sortOption,
     });
 
-    const totalCount = lib.allImages.length;
-    const sizeText = formatTotalByteSize(filtered);
+    const isPaginatedWindow = lib.hasMore || lib.totalCount > lib.allImages.length;
+    const folderSum = lib.folders.reduce((sum, f) => sum + (f.itemCount || 0), 0);
+    const totalCount = Math.max(lib.allImages.length, lib.totalCount || 0, folderSum);
+    const filteredCount = isPaginatedWindow ? lib.totalCount : filtered.length;
+    const sizeText =
+      isPaginatedWindow && lib.totalSizeBytes > 0
+        ? lib.totalSizeBytes < 1024 * 1024
+          ? `${Math.round(lib.totalSizeBytes / 1024)} KB`
+          : `${(lib.totalSizeBytes / (1024 * 1024)).toFixed(1)} MB`
+        : formatTotalByteSize(filtered);
 
     return html`
       <footer class="${styles.footer}">
         <div class="${styles.group}">
           <span id="status-total-count">Total: ${totalCount} items</span>
           <span class="${styles.dot}">•</span>
-          <span id="status-filtered-count">Filtered: ${filtered.length}</span>
+          <span id="status-filtered-count">Filtered: ${filteredCount}</span>
           <span class="${styles.dot}">•</span>
           <span id="status-total-size">Total Size: ${sizeText}</span>
         </div>

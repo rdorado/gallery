@@ -14,7 +14,14 @@ export const IPC_CHANNELS = {
   LIBRARY_SAVE_FOLDERS: 'library:save-folders',
   LIBRARY_DELETE_FOLDER: 'library:delete-folder',
   LIBRARY_GET_IMAGES: 'library:get-images',
+  LIBRARY_QUERY_IMAGES: 'library:query-images',
+  LIBRARY_RECONCILE: 'library:reconcile',
   LIBRARY_UPLOAD_IMAGES: 'library:upload-images',
+  LIBRARY_SYNC_EVENT: 'library:sync-event',
+
+  THUMBNAIL_REQUEST_BATCH: 'thumbnail:request-batch',
+  THUMBNAIL_CANCEL: 'thumbnail:cancel',
+  THUMBNAIL_INVALIDATE: 'thumbnail:invalidate',
 
   GALLERIES_GET_ALL: 'galleries:get-all',
   GALLERIES_SAVE_ALL: 'galleries:save-all',

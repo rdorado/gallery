@@ -1007,7 +1007,12 @@ export class AppSidebar extends LitElement {
                   ${renderIcon('image', '', 14)}
                   <span>All Images</span>
                 </span>
-                <span class="${styles.quickViewBadge}">${lib.allImages.length}</span>
+                <span class="${styles.quickViewBadge}">
+                  ${Math.max(
+                    lib.allImages.length,
+                    lib.folders.reduce((sum, f) => sum + (f.itemCount || 0), 0)
+                  )}
+                </span>
               </button>
 
               <button

@@ -28,26 +28,50 @@ describe('TitleBar Component', () => {
     vi.restoreAllMocks();
   });
 
-  it('should be defined and render correctly', async () => {
+  it('should render centered search bar without title text or app icon', async () => {
     element = document.createElement('title-bar') as TitleBar;
     document.body.appendChild(element);
     await element.updateComplete;
 
     expect(element).toBeInstanceOf(TitleBar);
+    expect(element.querySelector('img')).toBeNull();
+    expect(element.textContent).not.toContain('All Images');
+    expect(element.querySelector('#search-input')).not.toBeNull();
     expect(element.querySelector('#minimize-btn')).not.toBeNull();
     expect(element.querySelector('#maximize-btn')).not.toBeNull();
     expect(element.querySelector('#close-btn')).not.toBeNull();
     expect(element.querySelector('#theme-toggle-btn')).not.toBeNull();
   });
 
-  it('should display app icon with /icon.png source in Web mode and ./icon.png in Electron mode', async () => {
+  it('should emit search-query-changed event and update uiStore when search input changes', async () => {
     element = document.createElement('title-bar') as TitleBar;
     document.body.appendChild(element);
     await element.updateComplete;
 
-    const img = element.querySelector('img') as HTMLImageElement;
-    expect(img).not.toBeNull();
-    expect(img.getAttribute('src')).toBe('/icon.png');
+    const searchInput = element.querySelector('#search-input') as HTMLInputElement;
+    const spy = vi.fn();
+    window.addEventListener('search-query-changed', spy as EventListener);
+
+    searchInput.value = 'cyberpunk';
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0][0].detail.query).toBe('cyberpunk');
+    expect(uiStore.getState().searchQuery).toBe('cyberpunk');
+
+    window.removeEventListener('search-query-changed', spy as EventListener);
+  });
+
+  it('should focus search input when Ctrl+F is pressed', async () => {
+    element = document.createElement('title-bar') as TitleBar;
+    document.body.appendChild(element);
+    await element.updateComplete;
+
+    const searchInput = element.querySelector('#search-input') as HTMLInputElement;
+    const focusSpy = vi.spyOn(searchInput, 'focus');
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true }));
+    expect(focusSpy).toHaveBeenCalledTimes(1);
   });
 
   it('should toggle dark class on html document when theme button is clicked', async () => {

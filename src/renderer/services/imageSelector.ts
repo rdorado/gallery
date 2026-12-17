@@ -17,7 +17,7 @@ export interface ImageFilterCriteria {
   galleryRelations: GalleryImageRelation[];
   tagRelations: ImageTagRelation[];
   searchQuery: string;
-  formatFilter: string;
+  formatFilter?: string;
   tagFilters: string[];
   tagInputFilter: string;
   sortOption: SortOption;

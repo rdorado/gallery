@@ -8,8 +8,6 @@ import { StoreController } from '../../stores/storeController.js';
 import { uiStore } from '../../stores/uiStore.js';
 import styles from './TopNavigation.module.css';
 
-const FORMAT_OPTIONS = ['ALL', 'SVG', 'PNG', 'JPG', 'WEBP'] as const;
-
 @customElement('top-navigation')
 export class TopNavigation extends LitElement {
   @state() private tagSearchInput = '';
@@ -18,10 +16,7 @@ export class TopNavigation extends LitElement {
 
   private uiState = new StoreController(this, uiStore, (s) => ({
     layoutMode: s.layoutMode,
-    searchQuery: s.searchQuery,
-    formatFilter: s.formatFilter,
     tagFilters: s.tagFilters,
-    filterPanelOpen: s.filterPanelOpen,
   }));
 
   private galleryState = new StoreController(this, galleryStore, (s) => ({
@@ -40,7 +35,6 @@ export class TopNavigation extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     window.addEventListener('image-tags-updated', this.handleImageTagsUpdated);
-    window.addEventListener('keydown', this.handleGlobalShortcut);
     document.addEventListener('click', this.handleDocumentClick);
     void galleryStore.getState().loadAllTags();
   }
@@ -48,21 +42,11 @@ export class TopNavigation extends LitElement {
   disconnectedCallback() {
     super.disconnectedCallback();
     window.removeEventListener('image-tags-updated', this.handleImageTagsUpdated);
-    window.removeEventListener('keydown', this.handleGlobalShortcut);
     document.removeEventListener('click', this.handleDocumentClick);
   }
 
   private handleImageTagsUpdated = () => {
     void galleryStore.getState().loadAllTags();
-  };
-
-  private handleGlobalShortcut = (e: KeyboardEvent) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
-      e.preventDefault();
-      const input = this.querySelector('#search-input') as HTMLInputElement | null;
-      input?.focus();
-      input?.select();
-    }
   };
 
   private handleDocumentClick = (e: MouseEvent) => {
@@ -121,7 +105,10 @@ export class TopNavigation extends LitElement {
 
   public removeTagFromFilter(tag: string) {
     uiStore.getState().removeTagFilter(tag);
-    this.emitTagFilterChanged(uiStore.getState().tagFilters, this.tagSearchInput.trim().toLowerCase());
+    this.emitTagFilterChanged(
+      uiStore.getState().tagFilters,
+      this.tagSearchInput.trim().toLowerCase()
+    );
   }
 
   private handleClearTags() {
@@ -129,18 +116,6 @@ export class TopNavigation extends LitElement {
     this.isDropdownOpen = false;
     uiStore.getState().clearTagFilters();
     this.emitTagFilterChanged([], '');
-  }
-
-  private handleSearchInput(e: Event) {
-    const query = (e.target as HTMLInputElement).value;
-    uiStore.getState().setSearchQuery(query);
-    window.dispatchEvent(
-      new CustomEvent('search-query-changed', {
-        detail: { query },
-        bubbles: true,
-        composed: true,
-      })
-    );
   }
 
   private handleLayoutSelect(mode: ViewMode) {
@@ -176,8 +151,7 @@ export class TopNavigation extends LitElement {
   }
 
   render() {
-    const { layoutMode, searchQuery, formatFilter, tagFilters, filterPanelOpen } =
-      this.uiState.value;
+    const { layoutMode, tagFilters } = this.uiState.value;
 
     const allExistingTags = this.getExistingTags();
     const normalizedQuery = this.tagSearchInput.toLowerCase().trim().replace(/^#/, '');
@@ -188,91 +162,7 @@ export class TopNavigation extends LitElement {
     return html`
       <div class="${styles.navRoot}">
         <div class="${styles.toolbar}">
-          <div class="${styles.leftSpacer}"></div>
-
-          <div class="${styles.searchWrap}">
-            <span class="${styles.searchIcon}">${renderIcon('search', '', 14)}</span>
-            <input
-              id="search-input"
-              type="text"
-              class="${styles.searchInput}"
-              placeholder="Search images by filename, folder, tags..."
-              .value=${searchQuery}
-              @input=${this.handleSearchInput}
-            />
-            <span class="${styles.shortcutBadge}">Ctrl+F</span>
-          </div>
-
-          <div class="${styles.rightControls}">
-            <div class="${styles.layoutGroup}">
-              <button
-                id="btn-layout-grid"
-                class="${styles.layoutBtn}"
-                data-active="${layoutMode === 'grid'}"
-                title="Standard Grid View"
-                @click=${() => this.handleLayoutSelect('grid')}
-              >
-                ${renderIcon('grid', '', 14)}
-              </button>
-              <button
-                id="btn-layout-masonry"
-                class="${styles.layoutBtn}"
-                data-active="${layoutMode === 'masonry'}"
-                title="Masonry Layout"
-                @click=${() => this.handleLayoutSelect('masonry')}
-              >
-                ${renderIcon('masonry', '', 14)}
-              </button>
-              <button
-                id="btn-layout-list"
-                class="${styles.layoutBtn}"
-                data-active="${layoutMode === 'list'}"
-                title="Detailed List View"
-                @click=${() => this.handleLayoutSelect('list')}
-              >
-                ${renderIcon('list', '', 14)}
-              </button>
-            </div>
-
-            <div class="${styles.divider}"></div>
-
-            <button
-              id="btn-refine-filters"
-              class="${styles.filtersToggleBtn}"
-              data-open="${filterPanelOpen}"
-              aria-expanded="${filterPanelOpen}"
-              @click=${() => uiStore.getState().toggleFilterPanel()}
-            >
-              ${renderIcon('sliders', '', 14)}
-              <span>Filters</span>
-            </button>
-          </div>
-        </div>
-
-        <div
-          id="refine-filters-panel"
-          class="${styles.filtersPanel}"
-          data-open="${filterPanelOpen}"
-        >
-          <div class="${styles.filterGroup}">
-            <span class="${styles.filterLabel}">Format:</span>
-            <div class="${styles.formatList}">
-              ${FORMAT_OPTIONS.map(
-                (fmt) => html`
-                  <button
-                    class="${styles.formatChip}"
-                    data-format="${fmt}"
-                    data-active="${formatFilter === fmt}"
-                    @click=${() => uiStore.getState().setFormatFilter(fmt)}
-                  >
-                    ${fmt}
-                  </button>
-                `
-              )}
-            </div>
-          </div>
-
-          <div class="${styles.filterGroup}">
+          <div class="${styles.tagsSection}">
             <span class="${styles.filterLabel}">Tags:</span>
             <div class="${styles.tagInputWrap}">
               <input
@@ -359,6 +249,38 @@ export class TopNavigation extends LitElement {
                   </button>
                 `
               )}
+            </div>
+          </div>
+
+          <div class="${styles.rightControls}">
+            <div class="${styles.layoutGroup}">
+              <button
+                id="btn-layout-grid"
+                class="${styles.layoutBtn}"
+                data-active="${layoutMode === 'grid'}"
+                title="Standard Grid View"
+                @click=${() => this.handleLayoutSelect('grid')}
+              >
+                ${renderIcon('grid', '', 14)}
+              </button>
+              <button
+                id="btn-layout-masonry"
+                class="${styles.layoutBtn}"
+                data-active="${layoutMode === 'masonry'}"
+                title="Masonry Layout"
+                @click=${() => this.handleLayoutSelect('masonry')}
+              >
+                ${renderIcon('masonry', '', 14)}
+              </button>
+              <button
+                id="btn-layout-list"
+                class="${styles.layoutBtn}"
+                data-active="${layoutMode === 'list'}"
+                title="Detailed List View"
+                @click=${() => this.handleLayoutSelect('list')}
+              >
+                ${renderIcon('list', '', 14)}
+              </button>
             </div>
           </div>
         </div>

@@ -5,6 +5,12 @@ import type {
   GalleryItemCategory,
   ImageCardItem,
   ImageTagRelation,
+  PaginatedImagesQuery,
+  PaginatedImagesResult,
+  ReconciliationSummary,
+  SyncEventPayload,
+  ThumbnailBatchResponse,
+  ThumbnailRequestItem,
   UploadFilePayload,
 } from '../../shared/types/domain.js';
 import type { FavoritesResponse, WindowStatusResponse } from '../../shared/types/ipc.js';
@@ -35,6 +41,23 @@ export function resolveImageSrc(src: string): string {
     return `media://local/${src.slice('/images/'.length)}`;
   }
   return src;
+}
+
+/**
+ * Resolves persistent WebP thumbnail URLs across Electron (`media://thumb/...`) and HTTP (`/api/thumbnails/...`).
+ */
+export function resolveThumbnailSrc(thumbnailUrl?: string, thumbnailKey?: string): string {
+  if (isElectronRuntime()) {
+    if (thumbnailKey) {
+      return `media://thumb/${encodeURIComponent(thumbnailKey)}`;
+    }
+    if (thumbnailUrl?.startsWith('/api/thumbnails/')) {
+      return `media://thumb/${thumbnailUrl.slice('/api/thumbnails/'.length)}`;
+    }
+  }
+  if (thumbnailUrl) return thumbnailUrl;
+  if (thumbnailKey) return `/api/thumbnails/${encodeURIComponent(thumbnailKey)}`;
+  return '';
 }
 
 export function resolveIconSrc(): string {
@@ -164,6 +187,82 @@ export const platformBridge = {
       qs ? `/api/images?${qs}` : '/api/images'
     );
     return Array.isArray(data.images) ? data.images : [];
+  },
+
+  async queryImages(query: PaginatedImagesQuery): Promise<PaginatedImagesResult> {
+    if (window.electronAPI?.queryImages) {
+      return window.electronAPI.queryImages(query);
+    }
+    return fetchJson<PaginatedImagesResult & { success?: boolean }>('/api/images/query', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(query),
+    });
+  },
+
+  async reconcileLibrary(folderId?: string): Promise<ReconciliationSummary> {
+    if (window.electronAPI?.reconcileLibrary) {
+      return window.electronAPI.reconcileLibrary(folderId);
+    }
+    const res = await fetchJson<{ success: boolean; summary: ReconciliationSummary }>(
+      '/api/reconcile',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folderId }),
+      }
+    );
+    return res.summary;
+  },
+
+  async requestThumbnails(
+    items: ThumbnailRequestItem[],
+    navigationEpoch?: number
+  ): Promise<ThumbnailBatchResponse> {
+    if (window.electronAPI?.requestThumbnails) {
+      return window.electronAPI.requestThumbnails(items, navigationEpoch);
+    }
+    return fetchJson<ThumbnailBatchResponse & { success?: boolean }>('/api/thumbnails/request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items, navigationEpoch }),
+    });
+  },
+
+  async cancelThumbnailTasks(imageIds?: string[]): Promise<void> {
+    if (window.electronAPI?.cancelThumbnailTasks) {
+      await window.electronAPI.cancelThumbnailTasks(imageIds);
+      return;
+    }
+    await fetchJson('/api/thumbnails/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageIds }),
+    });
+  },
+
+  onSyncEvent(callback: (event: SyncEventPayload) => void): () => void {
+    if (window.electronAPI?.onSyncEvent) {
+      return window.electronAPI.onSyncEvent(callback);
+    }
+    if (typeof EventSource !== 'undefined') {
+      const origin = getHttpOrigin();
+      const source = new EventSource(`${origin}/api/events`);
+      const handler = (ev: MessageEvent) => {
+        try {
+          const parsed = JSON.parse(ev.data) as SyncEventPayload;
+          callback(parsed);
+        } catch {
+          // Ignore malformed SSE event
+        }
+      };
+      source.addEventListener('sync', handler as EventListener);
+      return () => {
+        source.removeEventListener('sync', handler as EventListener);
+        source.close();
+      };
+    }
+    return () => {};
   },
 
   async uploadImages(payload: {

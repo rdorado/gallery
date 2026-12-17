@@ -3,6 +3,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--space-3);
   height: var(--titlebar-height);
   padding-left: var(--space-3);
   padding-right: 0;
@@ -15,52 +16,77 @@
   -webkit-app-region: drag;
 }
 
-.leftGroup {
+.leftSpacer {
+  flex: 1 1 0%;
+  min-width: 60px;
+}
+
+.centerSearch {
+  flex: 1.5 1 420px;
+  max-width: 480px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
   z-index: 10;
   -webkit-app-region: no-drag;
 }
 
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 600;
-  color: var(--text-primary);
+.searchWrap {
+  position: relative;
+  width: 100%;
 }
 
-.brandIcon {
-  width: 16px;
-  height: 16px;
-  border-radius: var(--radius-sm);
-  object-fit: cover;
-  flex-shrink: 0;
-}
-
-.brandName {
-  font-size: var(--text-xs);
-  letter-spacing: -0.01em;
-}
-
-.centerTitle {
+.searchIcon {
   position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  max-width: 420px;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-faint);
   pointer-events: none;
+  display: flex;
+}
+
+.searchInput {
+  width: 100%;
+  padding: 4px 52px 4px 30px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
   font-size: var(--text-sm);
-  font-weight: 500;
-  color: var(--text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  color: var(--text-primary);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.searchInput::placeholder {
+  color: var(--text-faint);
+}
+
+.searchInput:focus {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 1px var(--color-accent);
+}
+
+.shortcutBadge {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--text-muted);
+  background: var(--bg-surface);
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  pointer-events: none;
 }
 
 .rightGroup {
+  flex: 1 1 0%;
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   height: 100%;
   z-index: 10;
   -webkit-app-region: no-drag;

@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { SyncEventPayload } from '../../src/shared/types/domain.js';
 import type { ElectronAPI } from '../../src/shared/types/ipc.js';
 import { IPC_CHANNELS } from '../main/ipc/channels.js';
 
@@ -21,7 +22,24 @@ const electronAPI: ElectronAPI = {
   deleteFolder: (id) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_DELETE_FOLDER, id),
   getImages: (folder, subfolder) =>
     ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_GET_IMAGES, folder, subfolder),
+  queryImages: (query) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_QUERY_IMAGES, query),
+  reconcileLibrary: (folderId) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_RECONCILE, folderId),
   uploadImages: (payload) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_UPLOAD_IMAGES, payload),
+
+  requestThumbnails: (items, navigationEpoch) =>
+    ipcRenderer.invoke(IPC_CHANNELS.THUMBNAIL_REQUEST_BATCH, { items, navigationEpoch }),
+  cancelThumbnailTasks: (imageIds) =>
+    ipcRenderer.invoke(IPC_CHANNELS.THUMBNAIL_CANCEL, imageIds),
+  invalidateThumbnailCache: (imageId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.THUMBNAIL_INVALIDATE, imageId),
+
+  onSyncEvent: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: SyncEventPayload) => {
+      callback(payload);
+    };
+    ipcRenderer.on(IPC_CHANNELS.LIBRARY_SYNC_EVENT, listener);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.LIBRARY_SYNC_EVENT, listener);
+  },
 
   getGalleries: () => ipcRenderer.invoke(IPC_CHANNELS.GALLERIES_GET_ALL),
   saveGalleries: (galleries) => ipcRenderer.invoke(IPC_CHANNELS.GALLERIES_SAVE_ALL, galleries),

@@ -1,8 +1,19 @@
 import { LitElement, html, nothing } from 'lit';
-import { customElement } from 'lit/decorators.js';
-import type { ImageCardItem, SortOption, ViewMode } from '../../../shared/types/domain.js';
+import { customElement, state } from 'lit/decorators.js';
+import type {
+  ImageCardItem,
+  PaginatedImagesQuery,
+  SortOption,
+  TaskPriority,
+  ThumbnailRequestItem,
+  ViewMode,
+} from '../../../shared/types/domain.js';
 import { renderIcon } from '../../components/Icon/Icon.js';
-import { resolveImageSrc } from '../../services/bridge.js';
+import {
+  platformBridge,
+  resolveImageSrc,
+  resolveThumbnailSrc,
+} from '../../services/bridge.js';
 import { selectFilteredImages } from '../../services/imageSelector.js';
 import { galleryStore } from '../../stores/galleryStore.js';
 import { inspectorStore } from '../../stores/inspectorStore.js';
@@ -11,13 +22,38 @@ import { StoreController } from '../../stores/storeController.js';
 import { uiStore } from '../../stores/uiStore.js';
 import styles from './ImageGrid.module.css';
 
+const PAGE_SIZE = 120;
+const INITIAL_FALLBACK_WINDOW = 48;
+const GRID_GAP_PX = 16;
+const LIST_ROW_HEIGHT_PX = 64;
+
+interface VirtualWindow {
+  startIndex: number;
+  endIndex: number;
+  topSpacerPx: number;
+  bottomSpacerPx: number;
+  preloadEndIndex: number;
+}
+
 @customElement('image-grid')
 export class ImageGrid extends LitElement {
+  @state() private viewportScrollTop = 0;
+  @state() private viewportHeight = 0;
+  @state() private containerWidth = 0;
+
+  private scrollContainer: HTMLElement | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private unsubSyncEvents: (() => void) | null = null;
+  private filterQueryTimer: ReturnType<typeof setTimeout> | null = null;
+  private thumbScheduleTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastRequestedThumbKey = '';
+  private lastQuerySignature = '';
+  private manualOverride = false;
+
   private uiState = new StoreController(this, uiStore, (s) => ({
     layoutMode: s.layoutMode,
     sortOption: s.sortOption,
     searchQuery: s.searchQuery,
-    formatFilter: s.formatFilter,
     tagFilters: s.tagFilters,
     tagInputFilter: s.tagInputFilter,
     gridColumns: s.gridColumns,
@@ -25,6 +61,10 @@ export class ImageGrid extends LitElement {
 
   private libraryState = new StoreController(this, libraryStore, (s) => ({
     allImages: s.allImages,
+    totalCount: s.totalCount,
+    hasMore: s.hasMore,
+    isLoadingPage: s.isLoadingPage,
+    navigationEpoch: s.navigationEpoch,
     activeView: s.activeView,
     selectedFolderId: s.selectedFolderId,
     selectedFolderName: s.selectedFolderName,
@@ -51,6 +91,7 @@ export class ImageGrid extends LitElement {
   }
 
   public set allImages(images: ImageCardItem[]) {
+    this.manualOverride = true;
     libraryStore.getState().setAllImages(images);
   }
 
@@ -67,7 +108,25 @@ export class ImageGrid extends LitElement {
     window.addEventListener('tag-filter-changed', this.handleTagFilterChanged as EventListener);
     window.addEventListener('image-tags-updated', this.handleImageTagsUpdated);
 
-    void libraryStore.getState().loadImages();
+    this.unsubSyncEvents = platformBridge.onSyncEvent((event) => {
+      libraryStore.getState().applySyncEvent(event);
+      if (
+        (event.type === 'file-modified' || event.type === 'file-renamed') &&
+        event.image &&
+        inspectorStore.getState().selectedImage?.id === (event.oldImageId || event.image.id)
+      ) {
+        inspectorStore.getState().selectImage(event.image, false);
+      }
+      if (
+        event.type === 'file-deleted' &&
+        event.imageId &&
+        inspectorStore.getState().selectedImage?.id === event.imageId
+      ) {
+        inspectorStore.getState().resetInspector();
+      }
+    });
+
+    void this.fetchQueryPage(true);
     void galleryStore.getState().loadGalleryRelations();
     void galleryStore.getState().loadAllTags();
   }
@@ -90,6 +149,123 @@ export class ImageGrid extends LitElement {
     );
     window.removeEventListener('tag-filter-changed', this.handleTagFilterChanged as EventListener);
     window.removeEventListener('image-tags-updated', this.handleImageTagsUpdated);
+
+    this.unsubSyncEvents?.();
+    this.unsubSyncEvents = null;
+
+    if (this.filterQueryTimer) clearTimeout(this.filterQueryTimer);
+    if (this.thumbScheduleTimer) clearTimeout(this.thumbScheduleTimer);
+    if (this.scrollContainer) {
+      this.scrollContainer.removeEventListener('scroll', this.handleScroll);
+      this.scrollContainer = null;
+    }
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+  }
+
+  updated() {
+    this.attachScrollAndResizeObservers();
+    const ui = this.uiState.value;
+    const lib = this.libraryState.value;
+    const gal = this.galleryState.value;
+
+    const filterSig = JSON.stringify([
+      lib.activeView,
+      lib.selectedFolderId,
+      lib.selectedFolderName,
+      lib.selectedSubfolderName,
+      gal.selectedGalleryId,
+      gal.selectedGalleryName,
+      ui.searchQuery,
+      ui.tagFilters,
+      ui.tagInputFilter,
+      ui.sortOption,
+    ]);
+
+    if (this.lastQuerySignature && filterSig !== this.lastQuerySignature && !this.manualOverride) {
+      this.lastQuerySignature = filterSig;
+      if (this.filterQueryTimer) clearTimeout(this.filterQueryTimer);
+      this.filterQueryTimer = setTimeout(() => {
+        if (this.scrollContainer) {
+          this.scrollContainer.scrollTop = 0;
+        }
+        this.viewportScrollTop = 0;
+        void this.fetchQueryPage(true);
+      }, 90);
+    } else if (!this.lastQuerySignature) {
+      this.lastQuerySignature = filterSig;
+    }
+  }
+
+  private attachScrollAndResizeObservers(): void {
+    const el = this.querySelector('#gallery-scroll-area') as HTMLElement | null;
+    if (!el || el === this.scrollContainer) return;
+
+    if (this.scrollContainer) {
+      this.scrollContainer.removeEventListener('scroll', this.handleScroll);
+    }
+    this.resizeObserver?.disconnect();
+
+    this.scrollContainer = el;
+    this.scrollContainer.addEventListener('scroll', this.handleScroll, { passive: true });
+    this.viewportHeight = el.clientHeight || 0;
+    this.containerWidth = el.clientWidth || 0;
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          this.viewportHeight = entry.contentRect.height;
+          this.containerWidth = entry.contentRect.width;
+        }
+      });
+      this.resizeObserver.observe(el);
+    }
+  }
+
+  private handleScroll = () => {
+    if (!this.scrollContainer) return;
+    this.viewportScrollTop = this.scrollContainer.scrollTop;
+    this.viewportHeight = this.scrollContainer.clientHeight;
+    this.containerWidth = this.scrollContainer.clientWidth;
+
+    const remainingPx =
+      this.scrollContainer.scrollHeight - (this.viewportScrollTop + this.viewportHeight);
+    const lib = libraryStore.getState();
+    if (
+      lib.hasMore &&
+      !lib.isLoadingPage &&
+      !this.manualOverride &&
+      remainingPx < Math.max(600, this.viewportHeight * 2)
+    ) {
+      void this.fetchQueryPage(false);
+    }
+  };
+
+  private buildPaginatedQuery(offset: number): PaginatedImagesQuery {
+    const ui = uiStore.getState();
+    const lib = libraryStore.getState();
+    const gal = galleryStore.getState();
+    return {
+      activeView: lib.activeView,
+      folderId: lib.selectedFolderId,
+      folderName: lib.selectedFolderName,
+      subfolderName: lib.selectedSubfolderName,
+      galleryId: gal.selectedGalleryId,
+      galleryName: gal.selectedGalleryName,
+      searchQuery: ui.searchQuery,
+      tagFilters: ui.tagFilters,
+      tagInputFilter: ui.tagInputFilter,
+      sortOption: ui.sortOption,
+      offset,
+      limit: PAGE_SIZE,
+    };
+  }
+
+  private async fetchQueryPage(reset: boolean): Promise<void> {
+    if (this.manualOverride) return;
+    const lib = libraryStore.getState();
+    const offset = reset ? 0 : lib.allImages.length;
+    await lib.loadImagesPage(this.buildPaginatedQuery(offset), reset);
   }
 
   private handleFolderSelected = (
@@ -106,6 +282,8 @@ export class ImageGrid extends LitElement {
   ) => {
     const detail = e.detail || {};
     const activeView = detail.activeView || 'folder';
+
+    void platformBridge.cancelThumbnailTasks().catch(() => {});
 
     libraryStore.getState().setSelection({
       activeView,
@@ -129,10 +307,13 @@ export class ImageGrid extends LitElement {
       libraryStore.getState().mergeImages(detail.images);
     }
 
-    if (activeView === 'folder' && detail.folderName) {
-      void libraryStore.getState().loadImages(detail.folderName, detail.subfolderName);
-    } else if (activeView !== 'favorites') {
-      void libraryStore.getState().loadImages();
+    if (this.scrollContainer) {
+      this.scrollContainer.scrollTop = 0;
+    }
+    this.viewportScrollTop = 0;
+
+    if (!this.manualOverride) {
+      void this.fetchQueryPage(true);
     }
   };
 
@@ -209,6 +390,171 @@ export class ImageGrid extends LitElement {
     return 'All Images';
   }
 
+  private getEffectiveGridColumns(configuredCols: number): number {
+    if (this.containerWidth > 0 && this.containerWidth < 720) return 2;
+    if (this.containerWidth > 0 && this.containerWidth < 1024) return Math.min(configuredCols, 3);
+    return Math.max(2, Math.min(6, configuredCols));
+  }
+
+  private computeGridWindow(totalItems: number, configuredCols: number): VirtualWindow {
+    if (totalItems === 0) {
+      return { startIndex: 0, endIndex: 0, topSpacerPx: 0, bottomSpacerPx: 0, preloadEndIndex: 0 };
+    }
+
+    if (this.viewportHeight <= 0 || totalItems <= INITIAL_FALLBACK_WINDOW) {
+      const end = Math.min(totalItems, Math.max(INITIAL_FALLBACK_WINDOW, totalItems));
+      return {
+        startIndex: 0,
+        endIndex: end,
+        topSpacerPx: 0,
+        bottomSpacerPx: 0,
+        preloadEndIndex: Math.min(totalItems, end + 24),
+      };
+    }
+
+    const colCount = this.getEffectiveGridColumns(configuredCols);
+    const usableWidth = Math.max(280, this.containerWidth - 32 - (colCount - 1) * GRID_GAP_PX);
+    const cardWidth = usableWidth / colCount;
+    const stageHeight = (cardWidth * 9) / 16;
+    const rowHeight = Math.max(140, Math.round(stageHeight + 60 + GRID_GAP_PX));
+
+    const totalRows = Math.ceil(totalItems / colCount);
+    const overscanRows = Math.max(2, Math.ceil((this.viewportHeight * 2) / rowHeight));
+    const startRow = Math.max(0, Math.floor(this.viewportScrollTop / rowHeight) - overscanRows);
+    const endRow = Math.min(
+      totalRows,
+      Math.ceil((this.viewportScrollTop + this.viewportHeight) / rowHeight) + overscanRows
+    );
+    const preloadEndRow = Math.min(totalRows, endRow + overscanRows);
+
+    return {
+      startIndex: startRow * colCount,
+      endIndex: Math.min(totalItems, endRow * colCount),
+      topSpacerPx: startRow * rowHeight,
+      bottomSpacerPx: Math.max(0, (totalRows - endRow) * rowHeight),
+      preloadEndIndex: Math.min(totalItems, preloadEndRow * colCount),
+    };
+  }
+
+  private computeListWindow(totalItems: number): VirtualWindow {
+    if (totalItems === 0) {
+      return { startIndex: 0, endIndex: 0, topSpacerPx: 0, bottomSpacerPx: 0, preloadEndIndex: 0 };
+    }
+    if (this.viewportHeight <= 0 || totalItems <= INITIAL_FALLBACK_WINDOW) {
+      return {
+        startIndex: 0,
+        endIndex: totalItems,
+        topSpacerPx: 0,
+        bottomSpacerPx: 0,
+        preloadEndIndex: totalItems,
+      };
+    }
+
+    const overscan = Math.max(6, Math.ceil((this.viewportHeight * 2) / LIST_ROW_HEIGHT_PX));
+    const startIndex = Math.max(
+      0,
+      Math.floor(this.viewportScrollTop / LIST_ROW_HEIGHT_PX) - overscan
+    );
+    const endIndex = Math.min(
+      totalItems,
+      Math.ceil((this.viewportScrollTop + this.viewportHeight) / LIST_ROW_HEIGHT_PX) + overscan
+    );
+    const preloadEndIndex = Math.min(totalItems, endIndex + overscan);
+
+    return {
+      startIndex,
+      endIndex,
+      topSpacerPx: startIndex * LIST_ROW_HEIGHT_PX,
+      bottomSpacerPx: Math.max(0, (totalItems - endIndex) * LIST_ROW_HEIGHT_PX),
+      preloadEndIndex,
+    };
+  }
+
+  private scheduleThumbnailWindow(
+    displayed: ImageCardItem[],
+    win: VirtualWindow,
+    epoch: number
+  ): void {
+    const requests: ThumbnailRequestItem[] = [];
+    const seen = new Set<string>();
+
+    const pushSlice = (from: number, to: number, priority: TaskPriority) => {
+      for (let i = Math.max(0, from); i < Math.min(displayed.length, to); i++) {
+        const img = displayed[i];
+        if (!img || seen.has(img.id)) continue;
+        // Skip already-ready thumbnails or synthetic mock items without filesystem metadata
+        if (img.thumbnailStatus === 'Ready' || !img.thumbnailStatus) continue;
+        if (img.thumbnailStatus === 'Processing' || img.thumbnailStatus === 'Queued') continue;
+        seen.add(img.id);
+        requests.push({ imageId: img.id, priority, variant: 'grid-320' });
+      }
+    };
+
+    pushSlice(win.startIndex, win.endIndex, 'CRITICAL');
+    pushSlice(win.endIndex, win.preloadEndIndex, 'HIGH');
+    pushSlice(win.preloadEndIndex, win.preloadEndIndex + 24, 'MEDIUM');
+
+    if (requests.length === 0) return;
+
+    const batchKey = `${epoch}:${requests.map((r) => `${r.imageId}:${r.priority}`).join(',')}`;
+    if (batchKey === this.lastRequestedThumbKey) return;
+    this.lastRequestedThumbKey = batchKey;
+
+    if (this.thumbScheduleTimer) clearTimeout(this.thumbScheduleTimer);
+    this.thumbScheduleTimer = setTimeout(async () => {
+      try {
+        const res = await platformBridge.requestThumbnails(requests, epoch);
+        if (res?.results?.length) {
+          libraryStore.getState().applyThumbnailBatchUpdates(res.results);
+        }
+      } catch {
+        // Ignore offline/unit-test errors
+      }
+    }, 30);
+  }
+
+  private renderCardMedia(img: ImageCardItem, imgClass: string) {
+    const hasReadyThumb =
+      img.thumbnailStatus === 'Ready' && Boolean(img.thumbnailUrl || img.thumbnailKey);
+
+    if (hasReadyThumb) {
+      return html`
+        <img
+          src="${resolveThumbnailSrc(img.thumbnailUrl, img.thumbnailKey)}"
+          alt="${img.name}"
+          class="${imgClass}"
+          decoding="async"
+          loading="lazy"
+        />
+      `;
+    }
+
+    const canShowDirectSource =
+      !img.thumbnailStatus ||
+      img.thumbnailStatus === 'Failed' ||
+      img.format === 'SVG' ||
+      img.src.startsWith('blob:') ||
+      img.src.startsWith('data:');
+
+    if (canShowDirectSource) {
+      return html`
+        <img
+          src="${resolveImageSrc(img.src)}"
+          alt="${img.name}"
+          class="${imgClass}"
+          decoding="async"
+          loading="lazy"
+        />
+      `;
+    }
+
+    return html`
+      <div class="${styles.thumbPlaceholder}" data-thumb-status="${img.thumbnailStatus}">
+        ${renderIcon('image', '', 22)}
+      </div>
+    `;
+  }
+
   private async handleToggleFavorite(imageId: string, e: Event) {
     e.stopPropagation();
     const img = libraryStore.getState().allImages.find((i) => i.id === imageId);
@@ -259,11 +605,15 @@ export class ImageGrid extends LitElement {
       galleryRelations: gal.galleryRelations,
       tagRelations: gal.tagRelations,
       searchQuery: ui.searchQuery,
-      formatFilter: ui.formatFilter,
       tagFilters: ui.tagFilters,
       tagInputFilter: ui.tagInputFilter,
       sortOption: ui.sortOption,
     });
+
+    const totalMatches =
+      lib.hasMore || lib.totalCount > lib.allImages.length
+        ? lib.totalCount
+        : displayed.length;
 
     return html`
       <main class="${styles.main}">
@@ -274,7 +624,7 @@ export class ImageGrid extends LitElement {
             </span>
             <span class="${styles.dot}">•</span>
             <span id="current-item-count">
-              Showing ${displayed.length} of ${displayed.length} items
+              Showing ${displayed.length} of ${totalMatches} items
             </span>
           </div>
 
@@ -296,7 +646,7 @@ export class ImageGrid extends LitElement {
           </div>
         </div>
 
-        <div class="${styles.scrollArea} custom-scrollbar">
+        <div id="gallery-scroll-area" class="${styles.scrollArea} custom-scrollbar">
           ${displayed.length === 0
             ? html`
                 <div class="${styles.emptyState}">
@@ -308,73 +658,117 @@ export class ImageGrid extends LitElement {
                 </div>
               `
             : ui.layoutMode === 'masonry'
-              ? this.renderMasonryLayout(displayed, ui.gridColumns)
+              ? this.renderMasonryLayout(displayed, ui.gridColumns, lib.navigationEpoch)
               : ui.layoutMode === 'list'
-                ? this.renderListLayout(displayed)
-                : this.renderGridLayout(displayed, ui.gridColumns)}
+                ? this.renderListLayout(displayed, lib.navigationEpoch)
+                : this.renderGridLayout(displayed, ui.gridColumns, lib.navigationEpoch)}
+          ${lib.isLoadingPage
+            ? html`<div class="${styles.paginationHint}">Loading more images...</div>`
+            : nothing}
         </div>
       </main>
     `;
   }
 
-  private renderGridLayout(displayed: ImageCardItem[], gridColumns: number) {
+  private renderGridLayout(
+    displayed: ImageCardItem[],
+    gridColumns: number,
+    epoch: number
+  ) {
     const selectedId = this.inspectorState.value.selectedImageId;
+    const win = this.computeGridWindow(displayed.length, gridColumns);
+    this.scheduleThumbnailWindow(displayed, win, epoch);
+    const slice = displayed.slice(win.startIndex, win.endIndex);
 
     return html`
-      <div class="${styles.gridContainer}" data-columns="${gridColumns}">
-        ${displayed.map((img) => {
-          const isSelected = selectedId === img.id;
-          return html`
-            <div
-              id="image-card-${img.id}"
-              data-image-card="true"
-              data-selected="${isSelected}"
-              class="${styles.card} ${isSelected ? `is-selected ${styles.cardSelected}` : ''}"
-              @click=${() => this.selectCard(img)}
-            >
-              <div class="${styles.thumbStage}">
-                <img
-                  src="${resolveImageSrc(img.src)}"
-                  alt="${img.name}"
-                  class="${styles.thumbImg}"
-                  loading="lazy"
-                />
-                ${isSelected
-                  ? html`<div class="${styles.selectedCheck}">${renderIcon('check', '', 13)}</div>`
-                  : nothing}
-                <div class="${styles.starWrap}">
-                  <button
-                    id="star-btn-${img.id}"
-                    class="${styles.starBtn} ${img.isFavorite ? styles.starBtnActive : ''}"
-                    title="${img.isFavorite ? 'Remove Favorite' : 'Mark as Favorite'}"
-                    @click=${(e: Event) => this.handleToggleFavorite(img.id, e)}
-                  >
-                    ${renderIcon('star', '', 14)}
-                  </button>
+      <div>
+        <div
+          class="${styles.virtualSpacer}"
+          aria-hidden="true"
+          style="height: ${win.topSpacerPx}px"
+        ></div>
+        <div class="${styles.gridContainer}" data-columns="${gridColumns}">
+          ${slice.map((img) => {
+            const isSelected = selectedId === img.id;
+            return html`
+              <div
+                id="image-card-${img.id}"
+                data-image-card="true"
+                data-selected="${isSelected}"
+                class="${styles.card} ${isSelected ? `is-selected ${styles.cardSelected}` : ''}"
+                @click=${() => this.selectCard(img)}
+              >
+                <div class="${styles.thumbStage}">
+                  ${this.renderCardMedia(img, styles.thumbImg)}
+                  ${isSelected
+                    ? html`<div class="${styles.selectedCheck}">${renderIcon('check', '', 13)}</div>`
+                    : nothing}
+                  <div class="${styles.starWrap}">
+                    <button
+                      id="star-btn-${img.id}"
+                      class="${styles.starBtn} ${img.isFavorite ? styles.starBtnActive : ''}"
+                      title="${img.isFavorite ? 'Remove Favorite' : 'Mark as Favorite'}"
+                      @click=${(e: Event) => this.handleToggleFavorite(img.id, e)}
+                    >
+                      ${renderIcon('star', '', 14)}
+                    </button>
+                  </div>
+                  <div class="${styles.dimensionsBadge}">${img.dimensions}</div>
                 </div>
-                <div class="${styles.dimensionsBadge}">${img.dimensions}</div>
-              </div>
-              <div class="${styles.cardMeta}">
-                <div class="${styles.cardTitle}">${img.name}</div>
-                <div class="${styles.cardSub}">
-                  <span>${img.folderName}</span>
-                  <span class="${styles.formatBadge}">${img.format}</span>
+                <div class="${styles.cardMeta}">
+                  <div class="${styles.cardTitle}">${img.name}</div>
+                  <div class="${styles.cardSub}">
+                    <span>${img.folderName}</span>
+                    <span class="${styles.formatBadge}">${img.format}</span>
+                  </div>
                 </div>
               </div>
-            </div>
-          `;
-        })}
+            `;
+          })}
+        </div>
+        <div
+          class="${styles.virtualSpacer}"
+          aria-hidden="true"
+          style="height: ${win.bottomSpacerPx}px"
+        ></div>
       </div>
     `;
   }
 
-  private renderMasonryLayout(displayed: ImageCardItem[], gridColumns: number) {
+  private renderMasonryLayout(
+    displayed: ImageCardItem[],
+    gridColumns: number,
+    epoch: number
+  ) {
     const selectedId = this.inspectorState.value.selectedImageId;
+    const colCount = this.getEffectiveGridColumns(gridColumns);
+    const visibleLimit =
+      this.viewportHeight > 0
+        ? Math.min(
+            displayed.length,
+            Math.max(
+              INITIAL_FALLBACK_WINDOW,
+              Math.ceil(((this.viewportScrollTop + this.viewportHeight * 2.5) / 220) * colCount)
+            )
+          )
+        : displayed.length;
+
+    const win: VirtualWindow = {
+      startIndex: 0,
+      endIndex: visibleLimit,
+      topSpacerPx: 0,
+      bottomSpacerPx: 0,
+      preloadEndIndex: Math.min(displayed.length, visibleLimit + colCount * 4),
+    };
+    this.scheduleThumbnailWindow(displayed, win, epoch);
+    const slice = displayed.slice(0, visibleLimit);
 
     return html`
       <div class="${styles.masonryContainer}" data-columns="${gridColumns}">
-        ${displayed.map((img) => {
+        ${slice.map((img) => {
           const isSelected = selectedId === img.id;
+          const aspectStyle =
+            img.width && img.height ? `aspect-ratio: ${img.width} / ${img.height};` : '';
           return html`
             <div
               id="image-card-${img.id}"
@@ -385,13 +779,8 @@ export class ImageGrid extends LitElement {
                 : ''}"
               @click=${() => this.selectCard(img)}
             >
-              <div class="${styles.thumbStage}">
-                <img
-                  src="${resolveImageSrc(img.src)}"
-                  alt="${img.name}"
-                  class="${styles.masonryImg}"
-                  loading="lazy"
-                />
+              <div class="${styles.thumbStage}" style="${aspectStyle}">
+                ${this.renderCardMedia(img, styles.masonryImg)}
                 ${isSelected
                   ? html`<div class="${styles.selectedCheck}">${renderIcon('check', '', 13)}</div>`
                   : nothing}
@@ -418,8 +807,11 @@ export class ImageGrid extends LitElement {
     `;
   }
 
-  private renderListLayout(displayed: ImageCardItem[]) {
+  private renderListLayout(displayed: ImageCardItem[], epoch: number) {
     const selectedId = this.inspectorState.value.selectedImageId;
+    const win = this.computeListWindow(displayed.length);
+    this.scheduleThumbnailWindow(displayed, win, epoch);
+    const slice = displayed.slice(win.startIndex, win.endIndex);
 
     return html`
       <div class="${styles.listContainer}">
@@ -430,7 +822,12 @@ export class ImageGrid extends LitElement {
           <div>Format</div>
           <div class="${styles.listAlignRight}">Favorite</div>
         </div>
-        ${displayed.map((img) => {
+        <div
+          class="${styles.virtualSpacer}"
+          aria-hidden="true"
+          style="height: ${win.topSpacerPx}px"
+        ></div>
+        ${slice.map((img) => {
           const isSelected = selectedId === img.id;
           return html`
             <div
@@ -442,12 +839,7 @@ export class ImageGrid extends LitElement {
             >
               <div class="${styles.listNameCell}">
                 <div class="${styles.listThumb}">
-                  <img
-                    src="${resolveImageSrc(img.src)}"
-                    alt="${img.name}"
-                    class="${styles.listThumbImg}"
-                    loading="lazy"
-                  />
+                  ${this.renderCardMedia(img, styles.listThumbImg)}
                 </div>
                 <div class="${styles.cardTitle}">${img.name}</div>
               </div>
@@ -471,6 +863,11 @@ export class ImageGrid extends LitElement {
             </div>
           `;
         })}
+        <div
+          class="${styles.virtualSpacer}"
+          aria-hidden="true"
+          style="height: ${win.bottomSpacerPx}px"
+        ></div>
       </div>
     `;
   }

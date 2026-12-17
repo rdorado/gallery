@@ -3,12 +3,23 @@ import path from 'path';
 import { parentPort } from 'worker_threads';
 import type { ImageProcessResult, ImageProcessTask } from '../../../src/shared/types/ipc.js';
 
+let sharpPromise: Promise<typeof import('sharp') | null> | null = null;
+
+async function getSharp(): Promise<typeof import('sharp').default | null> {
+  if (!sharpPromise) {
+    sharpPromise = import('sharp').catch(() => null);
+  }
+  const mod = await sharpPromise;
+  return mod ? (mod.default ?? (mod as unknown as typeof import('sharp').default)) : null;
+}
+
 function parsePngDimensions(buffer: Buffer): { width: number; height: number } | null {
   if (buffer.length >= 24 && buffer.toString('ascii', 1, 4) === 'PNG') {
-    return {
-      width: buffer.readUInt32BE(16),
-      height: buffer.readUInt32BE(20),
-    };
+    const width = buffer.readUInt32BE(16);
+    const height = buffer.readUInt32BE(20);
+    if (width > 0 && height > 0) {
+      return { width, height };
+    }
   }
   return null;
 }
@@ -16,15 +27,16 @@ function parsePngDimensions(buffer: Buffer): { width: number; height: number } |
 function parseSvgDimensions(content: string): { width: number; height: number } | null {
   const vbMatch = content.match(/viewBox\s*=\s*["'][\d.\s-]+?([\d.]+)\s+([\d.]+)["']/i);
   if (vbMatch) {
-    return {
-      width: Math.round(Number(vbMatch[1])),
-      height: Math.round(Number(vbMatch[2])),
-    };
+    const width = Math.round(Number(vbMatch[1]));
+    const height = Math.round(Number(vbMatch[2]));
+    if (width > 0 && height > 0) {
+      return { width, height };
+    }
   }
   return null;
 }
 
-function handleTask(task: ImageProcessTask): ImageProcessResult {
+export async function executeImageTask(task: ImageProcessTask): Promise<ImageProcessResult> {
   const resolvedPath = path.resolve(task.filePath);
   if (!fs.existsSync(resolvedPath)) {
     return { success: false, error: `File not found: ${resolvedPath}` };
@@ -33,10 +45,55 @@ function handleTask(task: ImageProcessTask): ImageProcessResult {
   const stat = fs.statSync(resolvedPath);
   const ext = path.extname(resolvedPath).toLowerCase();
 
+  if (task.type === 'generate-thumbnail') {
+    if (!task.outputPath) {
+      return { success: false, error: 'outputPath is required for thumbnail generation' };
+    }
+
+    const maxDim = task.options?.maxDimension ?? 320;
+    const quality = task.options?.quality ?? 80;
+    const sharpFn = await getSharp();
+    if (!sharpFn) {
+      return { success: false, error: 'Sharp image processor unavailable' };
+    }
+
+    const outDir = path.dirname(task.outputPath);
+    if (!fs.existsSync(outDir)) {
+      fs.mkdirSync(outDir, { recursive: true });
+    }
+
+    const info = await sharpFn(resolvedPath, { animated: false })
+      .rotate() // Respect EXIF orientation
+      .resize({
+        width: maxDim,
+        height: maxDim,
+        fit: 'inside',
+        withoutEnlargement: true,
+      })
+      .webp({
+        quality,
+        alphaQuality: 90,
+      })
+      .toFile(task.outputPath);
+
+    return {
+      success: true,
+      width: info.width,
+      height: info.height,
+      byteSize: info.size,
+      sizeBytes: stat.size,
+      format: 'webp',
+      outputPath: task.outputPath,
+    };
+  }
+
   if (task.type === 'extract-metadata') {
     if (ext === '.svg') {
-      const content = fs.readFileSync(resolvedPath, 'utf8');
-      const dims = parseSvgDimensions(content);
+      const fd = fs.openSync(resolvedPath, 'r');
+      const buf = Buffer.alloc(1024);
+      const bytesRead = fs.readSync(fd, buf, 0, 1024, 0);
+      fs.closeSync(fd);
+      const dims = parseSvgDimensions(buf.toString('utf8', 0, bytesRead));
       return {
         success: true,
         width: dims?.width,
@@ -63,6 +120,25 @@ function handleTask(task: ImageProcessTask): ImageProcessResult {
       };
     }
 
+    const sharpFn = await getSharp();
+    if (sharpFn) {
+      try {
+        const meta = await sharpFn(resolvedPath).metadata();
+        if (meta.width && meta.height) {
+          return {
+            success: true,
+            width: meta.width,
+            height: meta.height,
+            dimensions: `${meta.width}×${meta.height}`,
+            sizeBytes: stat.size,
+            format: ext.replace('.', '').toUpperCase(),
+          };
+        }
+      } catch {
+        // Fallback to standard placeholder if header unreadable
+      }
+    }
+
     return {
       success: true,
       dimensions: '1920×1080',
@@ -86,9 +162,9 @@ function handleTask(task: ImageProcessTask): ImageProcessResult {
 }
 
 if (parentPort) {
-  parentPort.on('message', (payload: { id: string; task: ImageProcessTask }) => {
+  parentPort.on('message', async (payload: { id: string; task: ImageProcessTask }) => {
     try {
-      const result = handleTask(payload.task);
+      const result = await executeImageTask(payload.task);
       parentPort?.postMessage({ id: payload.id, result });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);

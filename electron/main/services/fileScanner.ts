@@ -48,29 +48,32 @@ export function sanitizeFileName(rawName: string): string {
   return base;
 }
 
-function formatByteSize(bytes: number): string {
+export function formatByteSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-/**
- * Reads PNG IHDR or SVG viewBox dimensions synchronously from small header slices
- * without loading entire image buffers into memory.
- */
-function readQuickDimensions(filePath: string, ext: string): string {
+export function parseQuickDimensions(
+  filePath: string,
+  ext: string
+): { width?: number; height?: number; dimensions: string } {
   try {
     if (ext === '.svg') {
       const fd = fs.openSync(filePath, 'r');
-      const buf = Buffer.alloc(512);
-      const bytesRead = fs.readSync(fd, buf, 0, 512, 0);
+      const buf = Buffer.alloc(1024);
+      const bytesRead = fs.readSync(fd, buf, 0, 1024, 0);
       fs.closeSync(fd);
       const head = buf.toString('utf8', 0, bytesRead);
       const vbMatch = head.match(/viewBox\s*=\s*["'][\d.\s-]+?([\d.]+)\s+([\d.]+)["']/i);
       if (vbMatch) {
-        return `${Math.round(Number(vbMatch[1]))}×${Math.round(Number(vbMatch[2]))}`;
+        const width = Math.round(Number(vbMatch[1]));
+        const height = Math.round(Number(vbMatch[2]));
+        if (width > 0 && height > 0) {
+          return { width, height, dimensions: `${width}×${height}` };
+        }
       }
-      return 'Vector SVG';
+      return { dimensions: 'Vector SVG' };
     }
 
     if (ext === '.png') {
@@ -82,17 +85,25 @@ function readQuickDimensions(filePath: string, ext: string): string {
         const width = buf.readUInt32BE(16);
         const height = buf.readUInt32BE(20);
         if (width > 0 && height > 0) {
-          return `${width}×${height}`;
+          return { width, height, dimensions: `${width}×${height}` };
         }
       }
     }
   } catch {
     // Fallback to standard placeholder on unreadable headers
   }
-  return ext === '.svg' ? 'Vector SVG' : '1920×1080';
+  return { dimensions: ext === '.svg' ? 'Vector SVG' : '1920×1080' };
 }
 
-function scanSubfoldersFromDisk(
+/**
+ * Reads PNG IHDR or SVG viewBox dimensions synchronously from small header slices
+ * without loading entire image buffers into memory.
+ */
+export function readQuickDimensions(filePath: string, ext: string): string {
+  return parseQuickDimensions(filePath, ext).dimensions;
+}
+
+export function scanSubfoldersFromDisk(
   currentDir: string,
   parentPathParts: string[]
 ): { subfolders: SubfolderItem[]; totalCount: number; directCount: number } {
@@ -205,26 +216,36 @@ export function scanImagesFromDisk(
         const id = `img-${relativePathParts.join('-')}-${entry.name}`.replace(/[^a-zA-Z0-9-]/g, '_');
 
         let sizeBytes = 0;
+        let mtimeMs = 0;
         let modified: string | undefined;
         try {
           const stat = fs.statSync(fullPath);
           sizeBytes = stat.size;
+          mtimeMs = stat.mtimeMs;
           modified = stat.mtime.toISOString();
         } catch {
           // Ignore stat failures on transient files
         }
 
+        const parsedDims = parseQuickDimensions(fullPath, ext);
         results.push({
           id,
           name: entry.name,
           folderName,
           subfolderName,
           src: `/${relativeUrlPath}`,
-          dimensions: readQuickDimensions(fullPath, ext),
+          absolutePath: fullPath,
+          relativePath: `/${relativeUrlPath}`,
+          extension: ext,
+          dimensions: parsedDims.dimensions,
+          width: parsedDims.width,
+          height: parsedDims.height,
           format: ext.replace('.', '').toUpperCase(),
           sizeBytes,
+          mtimeMs,
           size: sizeBytes > 0 ? formatByteSize(sizeBytes) : undefined,
           modified,
+          indexingStatus: 'Indexed',
           isFavorite: false,
         });
       }
@@ -347,6 +368,8 @@ export function scanExternalDirectory(selectedRootPath: string): DirectoryImport
 
         const subfolderName = relativeParts.length > 0 ? relativeParts.join('/') : undefined;
         const stat = fs.statSync(fullPath);
+        const parsedDims = parseQuickDimensions(fullPath, ext);
+        const relPath = [...relativeParts, entry.name].join('/');
         images.push({
           id: `img-ext-${folderName}-${relativeParts.join('-')}-${entry.name}`.replace(
             /[^a-zA-Z0-9-]/g,
@@ -356,11 +379,18 @@ export function scanExternalDirectory(selectedRootPath: string): DirectoryImport
           folderName,
           subfolderName,
           src: `media://external/${encodeURIComponent(fullPath)}`,
-          dimensions: readQuickDimensions(fullPath, ext),
+          absolutePath: fullPath,
+          relativePath: relPath,
+          extension: ext,
+          dimensions: parsedDims.dimensions,
+          width: parsedDims.width,
+          height: parsedDims.height,
           format: ext.replace('.', '').toUpperCase(),
           sizeBytes: stat.size,
+          mtimeMs: stat.mtimeMs,
           size: formatByteSize(stat.size),
           modified: stat.mtime.toISOString(),
+          indexingStatus: 'Indexed',
           isFavorite: false,
         });
       }

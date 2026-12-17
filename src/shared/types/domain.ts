@@ -6,6 +6,20 @@ export type ActiveViewType = 'all' | 'favorites' | 'folder' | 'gallery';
 
 export type ThemeMode = 'dark' | 'light';
 
+export type IndexingStatus = 'Indexed' | 'Pending' | 'Missing' | 'Error';
+
+export type ThumbnailStatus =
+  | 'Missing'
+  | 'Queued'
+  | 'Processing'
+  | 'Ready'
+  | 'Failed'
+  | 'Invalidated';
+
+export type ThumbnailVariant = 'grid-320' | 'grid-640';
+
+export type TaskPriority = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+
 export interface SubfolderItem {
   id: string;
   name: string;
@@ -39,15 +53,123 @@ export interface ImageCardItem {
   subfolderId?: string;
   subfolderName?: string;
   src: string;
+  absolutePath?: string;
+  relativePath?: string;
+  extension?: string;
   dimensions: string;
+  width?: number;
+  height?: number;
   format: string;
   size?: string;
   sizeBytes?: number;
+  mtimeMs?: number;
   modified?: string;
+  indexingStatus?: IndexingStatus;
+  lastVerifiedAt?: string;
+  thumbnailUrl?: string;
+  thumbnailStatus?: ThumbnailStatus;
+  thumbnailKey?: string;
   isFavorite?: boolean;
   isInspected?: boolean;
   galleries?: string[];
   tags?: string[];
+}
+
+export interface ThumbnailRecord {
+  id: string;
+  imageId: string;
+  variant: ThumbnailVariant;
+  cachePath: string;
+  sourceSizeBytes: number;
+  sourceMtimeMs: number;
+  generatorVersion: number;
+  status: ThumbnailStatus;
+  format: string;
+  width?: number | null;
+  height?: number | null;
+  byteSize?: number;
+  createdAt?: string;
+  lastAccessedAt?: string;
+  errorMessage?: string | null;
+}
+
+export interface PaginatedImagesQuery {
+  activeView: ActiveViewType;
+  folderId?: string | null;
+  folderName?: string | null;
+  subfolderName?: string | null;
+  galleryId?: string | null;
+  galleryName?: string | null;
+  searchQuery?: string;
+  formatFilter?: string;
+  tagFilters?: string[];
+  tagInputFilter?: string;
+  sortOption?: SortOption;
+  offset?: number;
+  limit?: number;
+}
+
+export interface PaginatedImagesResult {
+  items: ImageCardItem[];
+  totalCount: number;
+  totalSizeBytes: number;
+  offset: number;
+  limit: number;
+  hasMore: boolean;
+}
+
+export interface ThumbnailRequestItem {
+  imageId: string;
+  priority: TaskPriority;
+  variant?: ThumbnailVariant;
+}
+
+export interface ThumbnailBatchResponse {
+  results: Array<{
+    imageId: string;
+    status: ThumbnailStatus;
+    thumbnailUrl?: string;
+    thumbnailKey?: string;
+    width?: number;
+    height?: number;
+  }>;
+}
+
+export interface ReconciliationSummary {
+  folderId?: string;
+  added: number;
+  modified: number;
+  deleted: number;
+  renamed: number;
+  durationMs: number;
+}
+
+export type SyncEventType =
+  | 'file-added'
+  | 'file-deleted'
+  | 'file-modified'
+  | 'file-renamed'
+  | 'directory-added'
+  | 'directory-deleted'
+  | 'reconciled'
+  | 'thumbnail-ready'
+  | 'thumbnail-failed'
+  | 'folder-counts-updated';
+
+export interface SyncEventPayload {
+  type: SyncEventType;
+  folderId?: string;
+  folderName?: string;
+  image?: ImageCardItem;
+  imageId?: string;
+  oldImageId?: string;
+  thumbnailUrl?: string;
+  thumbnailStatus?: ThumbnailStatus;
+  thumbnailKey?: string;
+  width?: number;
+  height?: number;
+  folders?: FolderItem[];
+  summary?: ReconciliationSummary;
 }
 
 export interface GalleryImageRelation {

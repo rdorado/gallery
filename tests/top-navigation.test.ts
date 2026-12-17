@@ -23,50 +23,19 @@ describe('TopNavigation Component', () => {
     document.body.innerHTML = '';
   });
 
-  it('should be defined and render correctly', () => {
+  it('should render merged tag search bar and view selector without search bar, format filter, or toggle button', () => {
     expect(element).toBeInstanceOf(TopNavigation);
-    expect(element.querySelector('#search-input')).not.toBeNull();
+    expect(element.querySelector('#search-input')).toBeNull();
+    expect(element.querySelector('#btn-refine-filters')).toBeNull();
+    expect(element.querySelector('#refine-filters-panel')).toBeNull();
+    expect(element.querySelector('[data-format]')).toBeNull();
+
+    expect(element.querySelector('#tag-search-input')).not.toBeNull();
+    expect(element.querySelector('#clear-tag-btn')).not.toBeNull();
+    expect(element.querySelector('#quick-tags-container')).not.toBeNull();
     expect(element.querySelector('#btn-layout-grid')).not.toBeNull();
     expect(element.querySelector('#btn-layout-masonry')).not.toBeNull();
     expect(element.querySelector('#btn-layout-list')).not.toBeNull();
-    expect(element.querySelector('#btn-refine-filters')).not.toBeNull();
-    expect(element.querySelector('#refine-filters-panel')).not.toBeNull();
-    expect(element.querySelector('#tag-search-input')).not.toBeNull();
-    expect(element.querySelector('#clear-tag-btn')).not.toBeNull();
-  });
-
-  it('should toggle filter panel when Refine Filters button is clicked', async () => {
-    const btnRefine = element.querySelector('#btn-refine-filters') as HTMLButtonElement;
-    const panel = element.querySelector('#refine-filters-panel') as HTMLElement;
-
-    expect(panel.getAttribute('data-open')).toBe('true');
-
-    // Toggle closed
-    btnRefine.click();
-    await element.updateComplete;
-    expect(panel.getAttribute('data-open')).toBe('false');
-    expect(btnRefine.getAttribute('data-open')).toBe('false');
-
-    // Toggle open
-    btnRefine.click();
-    await element.updateComplete;
-    expect(panel.getAttribute('data-open')).toBe('true');
-    expect(btnRefine.getAttribute('data-open')).toBe('true');
-  });
-
-  it('should emit search-query-changed event when search input changes', () => {
-    const searchInput = element.querySelector('#search-input') as HTMLInputElement;
-    const spy = vi.fn();
-    window.addEventListener('search-query-changed', spy as EventListener);
-
-    searchInput.value = 'cyberpunk';
-    searchInput.dispatchEvent(new Event('input', { bubbles: true }));
-
-    expect(spy).toHaveBeenCalledTimes(1);
-    const eventDetail = spy.mock.calls[0][0].detail;
-    expect(eventDetail.query).toBe('cyberpunk');
-
-    window.removeEventListener('search-query-changed', spy as EventListener);
   });
 
   it('should emit layout-mode-changed event when layout buttons are clicked', () => {
