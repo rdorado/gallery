@@ -46,9 +46,11 @@ export class ImageGrid extends LitElement {
   private unsubSyncEvents: (() => void) | null = null;
   private filterQueryTimer: ReturnType<typeof setTimeout> | null = null;
   private thumbScheduleTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingReconcileTimer: ReturnType<typeof setTimeout> | null = null;
   private lastRequestedThumbKey = '';
   private lastQuerySignature = '';
   private manualOverride = false;
+  private clientObjectUrlFolders = new Set<string>();
 
   private uiState = new StoreController(this, uiStore, (s) => ({
     layoutMode: s.layoutMode,
@@ -155,6 +157,7 @@ export class ImageGrid extends LitElement {
 
     if (this.filterQueryTimer) clearTimeout(this.filterQueryTimer);
     if (this.thumbScheduleTimer) clearTimeout(this.thumbScheduleTimer);
+    if (this.pendingReconcileTimer) clearTimeout(this.pendingReconcileTimer);
     if (this.scrollContainer) {
       this.scrollContainer.removeEventListener('scroll', this.handleScroll);
       this.scrollContainer = null;
@@ -190,7 +193,9 @@ export class ImageGrid extends LitElement {
           this.scrollContainer.scrollTop = 0;
         }
         this.viewportScrollTop = 0;
-        void this.fetchQueryPage(true);
+        if (!this.isClientBlobFolderActive()) {
+          void this.fetchQueryPage(true);
+        }
       }, 90);
     } else if (!this.lastQuerySignature) {
       this.lastQuerySignature = filterSig;
@@ -261,8 +266,15 @@ export class ImageGrid extends LitElement {
     };
   }
 
+  private isClientBlobFolderActive(): boolean {
+    const lib = libraryStore.getState();
+    if (lib.activeView !== 'folder') return false;
+    const key = (lib.selectedFolderName || lib.selectedFolderId || '').toLowerCase().trim();
+    return Boolean(key && this.clientObjectUrlFolders.has(key));
+  }
+
   private async fetchQueryPage(reset: boolean): Promise<void> {
-    if (this.manualOverride) return;
+    if (this.manualOverride || this.isClientBlobFolderActive()) return;
     const lib = libraryStore.getState();
     const offset = reset ? 0 : lib.allImages.length;
     await lib.loadImagesPage(this.buildPaginatedQuery(offset), reset);
@@ -304,6 +316,12 @@ export class ImageGrid extends LitElement {
     }
 
     if (Array.isArray(detail.images) && detail.images.length > 0) {
+      const hasClientUrls = detail.images.some(
+        (img) => img.src.startsWith('blob:') || img.src.startsWith('data:')
+      );
+      if (hasClientUrls && detail.folderName) {
+        this.clientObjectUrlFolders.add(detail.folderName.toLowerCase().trim());
+      }
       libraryStore.getState().mergeImages(detail.images);
     }
 
@@ -312,7 +330,7 @@ export class ImageGrid extends LitElement {
     }
     this.viewportScrollTop = 0;
 
-    if (!this.manualOverride) {
+    if (!this.manualOverride && !this.isClientBlobFolderActive()) {
       void this.fetchQueryPage(true);
     }
   };
@@ -494,6 +512,28 @@ export class ImageGrid extends LitElement {
     pushSlice(win.endIndex, win.preloadEndIndex, 'HIGH');
     pushSlice(win.preloadEndIndex, win.preloadEndIndex + 24, 'MEDIUM');
 
+    // Reconcile pending Queued/Processing thumbnails in case SSE completion fired before EventSource connected
+    const pendingVisible: ThumbnailRequestItem[] = [];
+    for (let i = Math.max(0, win.startIndex); i < Math.min(displayed.length, win.preloadEndIndex); i++) {
+      const img = displayed[i];
+      if (img && (img.thumbnailStatus === 'Queued' || img.thumbnailStatus === 'Processing')) {
+        pendingVisible.push({ imageId: img.id, priority: 'HIGH', variant: 'grid-320' });
+      }
+    }
+    if (pendingVisible.length > 0 && !this.pendingReconcileTimer) {
+      this.pendingReconcileTimer = setTimeout(async () => {
+        this.pendingReconcileTimer = null;
+        try {
+          const res = await platformBridge.requestThumbnails(pendingVisible, epoch);
+          if (res?.results?.length) {
+            libraryStore.getState().applyThumbnailBatchUpdates(res.results);
+          }
+        } catch {
+          // Ignore offline errors
+        }
+      }, 650);
+    }
+
     if (requests.length === 0) return;
 
     const batchKey = `${epoch}:${requests.map((r) => `${r.imageId}:${r.priority}`).join(',')}`;
@@ -525,6 +565,14 @@ export class ImageGrid extends LitElement {
           class="${imgClass}"
           decoding="async"
           loading="lazy"
+          @error=${(e: Event) => {
+            const target = e.currentTarget as HTMLImageElement;
+            const fallback = resolveImageSrc(img.src);
+            if (fallback && target.src !== fallback && !target.dataset.fallbackApplied) {
+              target.dataset.fallbackApplied = '1';
+              target.src = fallback;
+            }
+          }}
         />
       `;
     }

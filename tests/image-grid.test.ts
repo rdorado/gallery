@@ -273,4 +273,36 @@ describe('ImageGrid Component', () => {
     const allCards = element.querySelectorAll('[data-image-card]');
     expect(allCards.length).toBe(2);
   });
+
+  it('should preserve and display browser-picked blob URL images in folder selection', async () => {
+    window.dispatchEvent(
+      new CustomEvent('folder-selected', {
+        detail: {
+          folderId: 'f-client-1',
+          activeView: 'folder',
+          folderName: 'LocalBrowserPhotos',
+          images: [
+            {
+              id: 'img-blob-1',
+              name: 'vacation.jpg',
+              folderName: 'LocalBrowserPhotos',
+              src: 'blob:http://localhost:3000/1234-5678',
+              dimensions: '1920×1080',
+              format: 'JPG',
+              isFavorite: false,
+            },
+          ],
+        },
+      })
+    );
+    await element.updateComplete;
+    await new Promise((r) => setTimeout(r, 120));
+    await element.updateComplete;
+
+    const cards = element.querySelectorAll('[data-image-card]');
+    expect(cards.length).toBe(1);
+    const imgEl = element.querySelector('img') as HTMLImageElement | null;
+    expect(imgEl).not.toBeNull();
+    expect(imgEl?.getAttribute('src')).toBe('blob:http://localhost:3000/1234-5678');
+  });
 });

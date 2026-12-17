@@ -20,7 +20,11 @@ export const SUPPORTED_IMAGE_EXTENSIONS = new Set([
 ]);
 
 export function getImagesBaseDir(customBaseDir?: string): string {
-  return customBaseDir || path.resolve(process.cwd(), 'src', 'assets', 'images');
+  return (
+    customBaseDir ||
+    process.env.IMAGES_BASE_DIR ||
+    path.resolve(process.cwd(), 'src', 'assets', 'images')
+  );
 }
 
 /**

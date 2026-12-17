@@ -162,6 +162,7 @@ const initialLibraryData = {
 };
 
 let notificationTimer: ReturnType<typeof setTimeout> | null = null;
+let latestQuerySeq = 0;
 
 export const libraryStore = createStore<LibraryState>((set, get) => ({
   ...initialLibraryData,
@@ -360,7 +361,6 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
           };
         });
       }
-      await get().loadImages();
     } catch {
       // Ignore offline errors in test environments
     }
@@ -380,9 +380,11 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
 
   loadImagesPage: async (query, reset = false) => {
     if (get().isLoadingPage && !reset) return;
+    const seq = ++latestQuerySeq;
     set({ isLoadingPage: true });
     try {
       const res = await platformBridge.queryImages(query);
+      if (seq !== latestQuerySeq) return;
       if (res && Array.isArray(res.items)) {
         set((state) => {
           const nextImages = reset
@@ -403,7 +405,9 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
     } catch {
       // Offline / unit-test fallback
     }
-    set({ isLoadingPage: false });
+    if (seq === latestQuerySeq) {
+      set({ isLoadingPage: false });
+    }
   },
 
   applyThumbnailBatchUpdates: (updates) => {

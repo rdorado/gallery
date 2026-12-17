@@ -33,7 +33,7 @@ export interface ThumbnailCacheConfig {
   maxMemoryBytes?: number;
 }
 
-let configuredCacheDir = path.join(os.tmpdir(), 'gallery-thumb-cache');
+let configuredCacheDir: string | null = null;
 
 export function configureThumbnailCacheDir(dirPath: string): void {
   if (dirPath && dirPath.trim()) {
@@ -42,7 +42,11 @@ export function configureThumbnailCacheDir(dirPath: string): void {
 }
 
 export function getThumbnailCacheDir(): string {
-  return configuredCacheDir;
+  if (configuredCacheDir) return configuredCacheDir;
+  if (process.env.THUMBNAIL_CACHE_DIR?.trim()) {
+    return path.resolve(process.env.THUMBNAIL_CACHE_DIR.trim());
+  }
+  return path.join(os.tmpdir(), 'gallery-thumb-cache');
 }
 
 function isValidWebpBuffer(buf: Buffer): boolean {

@@ -58,7 +58,7 @@ export class ThumbnailService {
 
       const image = await imageIndexService.getImageById(req.imageId, db);
       if (!image || !image.absolutePath || !fs.existsSync(image.absolutePath)) {
-        results.push({ imageId: req.imageId, status: 'Missing' });
+        results.push({ imageId: req.imageId, status: 'Failed' });
         continue;
       }
 

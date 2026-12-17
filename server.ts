@@ -2,6 +2,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import {
+  getImagesBaseDir,
   saveUploadedImages,
   scanFoldersFromDisk,
   scanImagesFromDisk,
@@ -55,7 +56,9 @@ app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
 app.use(express.static(staticDir));
-app.use('/images', express.static(path.join(process.cwd(), 'src', 'assets', 'images')));
+app.use('/images', (req, res, next) => {
+  express.static(getImagesBaseDir())(req, res, next);
+});
 app.use('/images', express.static(path.join(process.cwd(), 'dist', 'assets', 'images')));
 
 app.get('/api/health', (_req, res) => {
@@ -422,7 +425,10 @@ app.get('/api/window/status', (_req, res) => {
   res.json({ isElectron: false, isMaximized: false });
 });
 
-app.get('*', (_req, res) => {
+app.get('*', (req, res) => {
+  if (req.path.startsWith('/api/') || req.path.startsWith('/images/')) {
+    return res.status(404).json({ success: false, error: 'Not found' });
+  }
   const indexPath = path.join(staticDir, 'index.html');
   if (fs.existsSync(indexPath)) {
     return res.sendFile(indexPath);

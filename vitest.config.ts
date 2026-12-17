@@ -4,6 +4,7 @@ export default defineConfig({
   test: {
     environment: 'happy-dom',
     globals: true,
+    setupFiles: ['./tests/vitest.setup.ts'],
     env: {
       NODE_ENV: 'test',
     },

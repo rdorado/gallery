@@ -191,8 +191,15 @@ export class AppSidebar extends LitElement {
         const picker = (window as unknown as { showDirectoryPicker: () => Promise<FileSystemDirectoryHandle> }).showDirectoryPicker;
         const dirHandle = await picker();
         if (dirHandle?.name) {
-          const { subfolders, directFileCount } = await this.readDirectoryHandleRecursively(dirHandle);
+          const { subfolders, directFileCount, images } = await this.readDirectoryHandleRecursively(
+            dirHandle,
+            dirHandle.name
+          );
           this.addFolderFromPathOrName(dirHandle.name, `/local/${dirHandle.name}`, subfolders, directFileCount);
+          if (images.length > 0) {
+            libraryStore.getState().mergeImages(images);
+            this.dispatchFolderSelectedWithImages(dirHandle.name, images);
+          }
           return;
         }
       } catch (err: unknown) {
@@ -211,15 +218,23 @@ export class AppSidebar extends LitElement {
   }
 
   private async readDirectoryHandleRecursively(
-    dirHandle: FileSystemDirectoryHandle
-  ): Promise<{ subfolders: SubfolderItem[]; directFileCount: number }> {
+    dirHandle: FileSystemDirectoryHandle,
+    rootFolderName: string,
+    subPathParts: string[] = []
+  ): Promise<{ subfolders: SubfolderItem[]; directFileCount: number; images: ImageCardItem[] }> {
     const subfolders: SubfolderItem[] = [];
+    const images: ImageCardItem[] = [];
     let directFileCount = 0;
+    const supportedExts = ['.svg', '.jpg', '.jpeg', '.jfif', '.png', '.webp', '.gif', '.avif'];
 
     try {
       for await (const entry of (dirHandle as unknown as AsyncIterable<FileSystemHandle>)) {
         if (entry.kind === 'directory') {
-          const childRes = await this.readDirectoryHandleRecursively(entry as FileSystemDirectoryHandle);
+          const childRes = await this.readDirectoryHandleRecursively(
+            entry as FileSystemDirectoryHandle,
+            rootFolderName,
+            [...subPathParts, entry.name]
+          );
           subfolders.push({
             id: `sf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
             name: entry.name,
@@ -227,15 +242,43 @@ export class AppSidebar extends LitElement {
             expanded: true,
             subfolders: childRes.subfolders.length > 0 ? childRes.subfolders : undefined,
           });
+          images.push(...childRes.images);
         } else if (entry.kind === 'file') {
-          directFileCount++;
+          const idx = entry.name.lastIndexOf('.');
+          const ext = idx >= 0 ? entry.name.slice(idx).toLowerCase() : '';
+          if (supportedExts.includes(ext)) {
+            directFileCount++;
+            try {
+              const file = await (entry as FileSystemFileHandle).getFile();
+              const objectUrl =
+                typeof URL !== 'undefined' && URL.createObjectURL ? URL.createObjectURL(file) : '';
+              const sfName = subPathParts.length > 0 ? subPathParts.join('/') : undefined;
+              const id = `img-${rootFolderName}-${sfName || ''}-${entry.name}`.replace(
+                /[^a-zA-Z0-9-]/g,
+                '_'
+              );
+              images.push({
+                id,
+                name: entry.name,
+                folderName: rootFolderName,
+                subfolderName: sfName,
+                src: objectUrl || `/images/${rootFolderName}/${sfName ? `${sfName}/` : ''}${entry.name}`,
+                dimensions: ext === '.svg' ? 'Vector SVG' : '1920×1080',
+                format: ext.replace('.', '').toUpperCase(),
+                sizeBytes: file.size,
+                isFavorite: false,
+              });
+            } catch {
+              // Ignore unreadable file entry
+            }
+          }
         }
       }
     } catch {
       // Ignore partial read errors
     }
 
-    return { subfolders, directFileCount };
+    return { subfolders, directFileCount, images };
   }
 
   private async handleFolderSelected(e: Event) {
