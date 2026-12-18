@@ -38,14 +38,20 @@ export function resolveSafePath(baseDir: string, ...segments: string[]): string 
     .filter(Boolean);
 
   const candidate = path.resolve(resolvedBase, ...cleanedSegments);
-  if (candidate !== resolvedBase && !candidate.startsWith(resolvedBase + path.sep)) {
+  const isWindows = process.platform === 'win32';
+  const normBase = isWindows ? resolvedBase.toLowerCase() : resolvedBase;
+  const normCandidate = isWindows ? candidate.toLowerCase() : candidate;
+  const basePrefix = normBase.endsWith(path.sep) ? normBase : normBase + path.sep;
+
+  if (normCandidate !== normBase && !normCandidate.startsWith(basePrefix)) {
     throw new Error('Access denied: path escapes allowed media root');
   }
   return candidate;
 }
 
 export function sanitizeFileName(rawName: string): string {
-  const base = path.basename(rawName.replace(/\0/g, '')).trim();
+  const normalized = rawName.replace(/\0/g, '').replace(/\\/g, '/');
+  const base = path.posix.basename(normalized).trim();
   if (!base || base === '.' || base === '..') {
     throw new Error('Invalid file name');
   }
@@ -301,8 +307,12 @@ export function saveUploadedImages(
     if (!file.name || !file.data) continue;
 
     const safeName = sanitizeFileName(file.name);
-    const effectiveSubfolder = (file.subfolder || subfolder || '').trim();
-    const destSegments = effectiveSubfolder ? [targetFolder, effectiveSubfolder] : [targetFolder];
+    const effectiveSubfolder = (file.subfolder || subfolder || '')
+      .trim()
+      .replace(/\\/g, '/')
+      .replace(/^\/+|\/+$/g, '');
+    const subSegments = effectiveSubfolder ? effectiveSubfolder.split('/').filter(Boolean) : [];
+    const destSegments = [targetFolder, ...subSegments];
     const destDir = resolveSafePath(baseDir, ...destSegments);
 
     if (!fs.existsSync(destDir)) {
@@ -327,21 +337,43 @@ export function saveUploadedImages(
     }
 
     const ext = path.extname(safeName).toLowerCase();
-    const relativeUrlPath = effectiveSubfolder
-      ? ['images', targetFolder, effectiveSubfolder, safeName].join('/')
+    const normalizedSub = subSegments.join('/');
+    const relativeUrlPath = normalizedSub
+      ? ['images', targetFolder, ...subSegments, safeName].join('/')
       : ['images', targetFolder, safeName].join('/');
-    const id = `img-${targetFolder}-${effectiveSubfolder}-${safeName}`.replace(/[^a-zA-Z0-9-]/g, '_');
+    const idParts = normalizedSub ? [targetFolder, ...subSegments, safeName] : [targetFolder, safeName];
+    const id = `img-${idParts.join('-')}`.replace(/[^a-zA-Z0-9-]/g, '_');
+
+    let mtimeMs = Date.now();
+    let modified: string | undefined;
+    try {
+      const stat = fs.statSync(filePath);
+      mtimeMs = stat.mtimeMs;
+      modified = stat.mtime.toISOString();
+    } catch {
+      // Ignore stat fallback errors
+    }
+
+    const parsedDims = parseQuickDimensions(filePath, ext);
 
     uploadedImages.push({
       id,
       name: safeName,
       folderName: targetFolder,
-      subfolderName: effectiveSubfolder || undefined,
+      subfolderName: normalizedSub || undefined,
       src: `/${relativeUrlPath}`,
-      dimensions: readQuickDimensions(filePath, ext),
+      absolutePath: path.resolve(filePath),
+      relativePath: `/${relativeUrlPath}`,
+      extension: ext,
+      dimensions: parsedDims.dimensions,
+      width: parsedDims.width,
+      height: parsedDims.height,
       format: ext.replace('.', '').toUpperCase(),
       sizeBytes: buffer.length,
+      mtimeMs,
       size: formatByteSize(buffer.length),
+      modified,
+      indexingStatus: 'Indexed',
       isFavorite: false,
     });
   }

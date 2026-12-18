@@ -32,6 +32,7 @@ export class AppSidebar extends LitElement {
   } | null = null;
 
   public galleriesLoadingPromise: Promise<void> | null = null;
+  private pendingFoldersPersistPromise: Promise<void> | null = null;
 
   private uiState = new StoreController(this, uiStore, (s) => ({
     sidebarCollapsed: s.sidebarCollapsed,
@@ -174,31 +175,52 @@ export class AppSidebar extends LitElement {
     if (isElectronRuntime()) {
       const imported = await platformBridge.openDirectoryDialog();
       if (imported) {
-        this.addFolderFromPathOrName(
-          imported.folderName,
-          imported.rootPath,
-          imported.subfolders,
-          imported.directFileCount
-        );
+        galleryStore.getState().selectGallery(null);
+        if (imported.folder) {
+          libraryStore.getState().upsertFolder(imported.folder, true);
+        } else {
+          this.addFolderFromPathOrName(
+            imported.folderName,
+            imported.rootPath,
+            imported.subfolders,
+            imported.directFileCount,
+            true
+          );
+        }
         libraryStore.getState().mergeImages(imported.images);
         this.dispatchFolderSelectedWithImages(imported.folderName, imported.images);
       }
       return;
     }
 
-    if ('showDirectoryPicker' in window && typeof (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker === 'function') {
+    if (
+      'showDirectoryPicker' in window &&
+      typeof (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker === 'function'
+    ) {
       try {
-        const picker = (window as unknown as { showDirectoryPicker: () => Promise<FileSystemDirectoryHandle> }).showDirectoryPicker;
+        const picker = (
+          window as unknown as { showDirectoryPicker: () => Promise<FileSystemDirectoryHandle> }
+        ).showDirectoryPicker;
         const dirHandle = await picker();
         if (dirHandle?.name) {
-          const { subfolders, directFileCount, images } = await this.readDirectoryHandleRecursively(
-            dirHandle,
-            dirHandle.name
+          const { subfolders, directFileCount, images, uploadFiles } =
+            await this.readDirectoryHandleRecursively(dirHandle, dirHandle.name);
+          const folder = this.addFolderFromPathOrName(
+            dirHandle.name,
+            `/local/${dirHandle.name}`,
+            subfolders,
+            directFileCount,
+            true
           );
-          this.addFolderFromPathOrName(dirHandle.name, `/local/${dirHandle.name}`, subfolders, directFileCount);
           if (images.length > 0) {
-            libraryStore.getState().mergeImages(images);
-            this.dispatchFolderSelectedWithImages(dirHandle.name, images);
+            const scoped = folder
+              ? images.map((img) => ({ ...img, folderId: folder.id }))
+              : images;
+            libraryStore.getState().mergeImages(scoped);
+            this.dispatchFolderSelectedWithImages(dirHandle.name, scoped);
+            void this.uploadPickedFilesToServer(dirHandle.name, folder?.id, uploadFiles);
+          } else {
+            this.dispatchSelectionEvent();
           }
           return;
         }
@@ -221,14 +243,32 @@ export class AppSidebar extends LitElement {
     dirHandle: FileSystemDirectoryHandle,
     rootFolderName: string,
     subPathParts: string[] = []
-  ): Promise<{ subfolders: SubfolderItem[]; directFileCount: number; images: ImageCardItem[] }> {
+  ): Promise<{
+    subfolders: SubfolderItem[];
+    directFileCount: number;
+    images: ImageCardItem[];
+    uploadFiles: Array<{ file: File; subfolder?: string }>;
+  }> {
     const subfolders: SubfolderItem[] = [];
     const images: ImageCardItem[] = [];
+    const uploadFiles: Array<{ file: File; subfolder?: string }> = [];
     let directFileCount = 0;
     const supportedExts = ['.svg', '.jpg', '.jpeg', '.jfif', '.png', '.webp', '.gif', '.avif'];
 
     try {
-      for await (const entry of (dirHandle as unknown as AsyncIterable<FileSystemHandle>)) {
+      const handleWithValues = dirHandle as unknown as {
+        values?: () => AsyncIterable<FileSystemHandle>;
+      };
+      const iterable =
+        typeof handleWithValues.values === 'function'
+          ? handleWithValues.values()
+          : (dirHandle as unknown as AsyncIterable<FileSystemHandle | [string, FileSystemHandle]>);
+
+      for await (const rawEntry of iterable) {
+        // FileSystemDirectoryHandle @@asyncIterator yields [name, handle] tuples in Chrome/Edge
+        const entry = Array.isArray(rawEntry) ? rawEntry[1] : rawEntry;
+        if (!entry) continue;
+
         if (entry.kind === 'directory') {
           const childRes = await this.readDirectoryHandleRecursively(
             entry as FileSystemDirectoryHandle,
@@ -243,6 +283,7 @@ export class AppSidebar extends LitElement {
             subfolders: childRes.subfolders.length > 0 ? childRes.subfolders : undefined,
           });
           images.push(...childRes.images);
+          uploadFiles.push(...childRes.uploadFiles);
         } else if (entry.kind === 'file') {
           const idx = entry.name.lastIndexOf('.');
           const ext = idx >= 0 ? entry.name.slice(idx).toLowerCase() : '';
@@ -253,21 +294,24 @@ export class AppSidebar extends LitElement {
               const objectUrl =
                 typeof URL !== 'undefined' && URL.createObjectURL ? URL.createObjectURL(file) : '';
               const sfName = subPathParts.length > 0 ? subPathParts.join('/') : undefined;
-              const id = `img-${rootFolderName}-${sfName || ''}-${entry.name}`.replace(
-                /[^a-zA-Z0-9-]/g,
-                '_'
-              );
+              const idParts = sfName
+                ? [rootFolderName, sfName, entry.name]
+                : [rootFolderName, entry.name];
+              const id = `img-${idParts.join('-')}`.replace(/[^a-zA-Z0-9-]/g, '_');
               images.push({
                 id,
                 name: entry.name,
                 folderName: rootFolderName,
                 subfolderName: sfName,
-                src: objectUrl || `/images/${rootFolderName}/${sfName ? `${sfName}/` : ''}${entry.name}`,
+                src:
+                  objectUrl ||
+                  `/images/${rootFolderName}/${sfName ? `${sfName}/` : ''}${entry.name}`,
                 dimensions: ext === '.svg' ? 'Vector SVG' : '1920×1080',
                 format: ext.replace('.', '').toUpperCase(),
                 sizeBytes: file.size,
                 isFavorite: false,
               });
+              uploadFiles.push({ file, subfolder: sfName });
             } catch {
               // Ignore unreadable file entry
             }
@@ -278,7 +322,7 @@ export class AppSidebar extends LitElement {
       // Ignore partial read errors
     }
 
-    return { subfolders, directFileCount, images };
+    return { subfolders, directFileCount, images, uploadFiles };
   }
 
   private async handleFolderSelected(e: Event) {
@@ -286,6 +330,8 @@ export class AppSidebar extends LitElement {
     if (!input.files || input.files.length === 0) return;
 
     const filesArr = Array.from(input.files);
+    input.value = '';
+
     const { folderName, subfolders, rootDirectFilesCount } =
       this.parseFilesToRecursiveSubfolders(filesArr);
 
@@ -295,16 +341,24 @@ export class AppSidebar extends LitElement {
       return idx >= 0 && supportedExts.includes(file.name.slice(idx).toLowerCase());
     });
 
-    this.addFolderFromPathOrName(folderName, `/local/${folderName}`, subfolders, rootDirectFilesCount);
-    input.value = '';
+    const folder = this.addFolderFromPathOrName(
+      folderName,
+      `/local/${folderName}`,
+      subfolders,
+      rootDirectFilesCount,
+      true
+    );
 
     if (imageFiles.length > 0) {
       const clientImages: ImageCardItem[] = [];
+      const uploadFiles: Array<{ file: File; subfolder?: string }> = [];
+
       for (const file of imageFiles) {
-        const relativePath = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
-        const parts = relativePath.split('/').filter(Boolean);
+        const relativePath =
+          (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+        const parts = relativePath.split(/[\/\\]/).filter(Boolean);
         const fName = parts.length > 1 ? parts[0] : folderName;
-        const sfName = parts.length > 2 ? parts[1] : '';
+        const sfName = parts.length > 2 ? parts.slice(1, -1).join('/') : '';
         const fileName = parts[parts.length - 1];
 
         let objectUrl = '';
@@ -317,22 +371,127 @@ export class AppSidebar extends LitElement {
         }
 
         const ext = fileName.slice(fileName.lastIndexOf('.')).toLowerCase();
-        const id = `img-${fName}-${sfName}-${fileName}`.replace(/[^a-zA-Z0-9-]/g, '_');
+        const idParts = sfName ? [fName, sfName, fileName] : [fName, fileName];
+        const id = `img-${idParts.join('-')}`.replace(/[^a-zA-Z0-9-]/g, '_');
 
         clientImages.push({
           id,
           name: fileName,
+          folderId: folder?.id,
           folderName: fName,
           subfolderName: sfName || undefined,
           src: objectUrl || `/images/${fName}/${sfName ? `${sfName}/` : ''}${fileName}`,
           dimensions: ext === '.svg' ? 'Vector SVG' : '1920×1080',
           format: ext.replace('.', '').toUpperCase(),
+          sizeBytes: file.size,
           isFavorite: false,
         });
+        uploadFiles.push({ file, subfolder: sfName || undefined });
       }
 
       libraryStore.getState().mergeImages(clientImages);
       this.dispatchFolderSelectedWithImages(folderName, clientImages);
+      void this.uploadPickedFilesToServer(folderName, folder?.id, uploadFiles);
+    } else {
+      this.dispatchSelectionEvent();
+    }
+  }
+
+  private async readFileAsBase64(file: File): Promise<string | null> {
+    try {
+      if (typeof file.arrayBuffer === 'function') {
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        if (bytes.length === 0) return null;
+        let binary = '';
+        const chunkSize = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunkSize) {
+          binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+        }
+        return btoa(binary);
+      }
+      if (typeof FileReader !== 'undefined') {
+        return await new Promise<string | null>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+          reader.onerror = () => resolve(null);
+          reader.readAsDataURL(file);
+        });
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  private async uploadPickedFilesToServer(
+    folderName: string,
+    folderId: string | undefined,
+    uploadFiles: Array<{ file: File; subfolder?: string }>
+  ): Promise<void> {
+    if (uploadFiles.length === 0) return;
+
+    try {
+      await this.pendingFoldersPersistPromise?.catch(() => {});
+      const persistedImages: ImageCardItem[] = [];
+      const MAX_BATCH_FILES = 8;
+      const MAX_BATCH_BYTES = 8 * 1024 * 1024;
+
+      let currentBatch: Array<{ name: string; subfolder?: string; data: string }> = [];
+      let currentBytes = 0;
+
+      const flushBatch = async () => {
+        if (currentBatch.length === 0) return;
+        const uploaded = await platformBridge.uploadImages({
+          folder: folderName,
+          files: currentBatch,
+        });
+        if (Array.isArray(uploaded)) {
+          persistedImages.push(...uploaded);
+        }
+        currentBatch = [];
+        currentBytes = 0;
+      };
+
+      for (const entry of uploadFiles) {
+        const base64Data = await this.readFileAsBase64(entry.file);
+        if (!base64Data) continue;
+
+        if (
+          currentBatch.length >= MAX_BATCH_FILES ||
+          (currentBatch.length > 0 && currentBytes + entry.file.size > MAX_BATCH_BYTES)
+        ) {
+          await flushBatch();
+        }
+
+        currentBatch.push({
+          name: entry.file.name,
+          subfolder: entry.subfolder,
+          data: base64Data,
+        });
+        currentBytes += entry.file.size;
+      }
+
+      await flushBatch();
+
+      if (persistedImages.length > 0) {
+        await libraryStore.getState().loadFolders();
+        const syncedEvent = new CustomEvent('folder-upload-synced', {
+          detail: {
+            folderName,
+            folderId,
+            images: persistedImages,
+          },
+          bubbles: true,
+          composed: true,
+        });
+        this.dispatchEvent(syncedEvent);
+        if (!this.isConnected) {
+          window.dispatchEvent(syncedEvent);
+        }
+      }
+    } catch {
+      // Keep local blob URLs active when backend is offline or mocked in tests
     }
   }
 
@@ -354,7 +513,7 @@ export class AppSidebar extends LitElement {
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
       const relativePath = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
-      const parts = relativePath.split('/').filter(Boolean);
+      const parts = relativePath.split(/[\/\\]/).filter(Boolean);
       if (parts.length === 0) continue;
 
       if (!rootFolderName) rootFolderName = parts[0];
@@ -401,15 +560,34 @@ export class AppSidebar extends LitElement {
     name: string,
     pathStr?: string,
     customSubfolders?: SubfolderItem[],
-    directItemCount?: number
-  ) {
+    directItemCount?: number,
+    skipDispatch = false
+  ): FolderItem | null {
     const trimmed = name.trim();
-    if (!trimmed) return;
+    if (!trimmed) return null;
 
     const existing = this.folders.find((f) => f.name.toLowerCase() === trimmed.toLowerCase());
     if (existing) {
-      this.selectFolder(existing.id);
-      return;
+      const updatedFolder: FolderItem = {
+        ...existing,
+        path: pathStr || existing.path,
+        itemCount:
+          typeof directItemCount === 'number' && directItemCount > 0
+            ? directItemCount
+            : existing.itemCount,
+        expanded: true,
+        subfolders:
+          customSubfolders && customSubfolders.length > 0
+            ? customSubfolders
+            : existing.subfolders,
+      };
+      galleryStore.getState().selectGallery(null);
+      libraryStore.getState().addFolder(updatedFolder, false);
+      this.pendingFoldersPersistPromise = this.persistFolders();
+      if (!skipDispatch) {
+        this.dispatchSelectionEvent();
+      }
+      return updatedFolder;
     }
 
     const newFolder: FolderItem = {
@@ -423,21 +601,51 @@ export class AppSidebar extends LitElement {
 
     galleryStore.getState().selectGallery(null);
     libraryStore.getState().addFolder(newFolder, false);
-    void this.persistFolders();
-    this.dispatchSelectionEvent();
+    this.pendingFoldersPersistPromise = this.persistFolders();
+    if (!skipDispatch) {
+      this.dispatchSelectionEvent();
+    }
+    return newFolder;
+  }
+
+  private findSubfolderByPath(
+    subfolders: SubfolderItem[],
+    targetPath: string
+  ): SubfolderItem | null {
+    const segs = targetPath.split('/').filter(Boolean);
+    let current = subfolders;
+    let found: SubfolderItem | null = null;
+    for (const seg of segs) {
+      const match = current.find((sf) => sf.name.toLowerCase() === seg.toLowerCase());
+      if (!match) return null;
+      found = match;
+      current = match.subfolders || [];
+    }
+    return found;
   }
 
   private dispatchFolderSelectedWithImages(folderName: string, images: ImageCardItem[]) {
     const selectedFolder = this.folders.find(
       (f) => f.name.toLowerCase() === folderName.toLowerCase()
     );
+
+    const hasDirectImages = images.some((img) => !img.subfolderName);
+    const firstSubImage = !hasDirectImages
+      ? images.find((img) => Boolean(img.subfolderName))
+      : undefined;
+    const targetSubfolderName = firstSubImage?.subfolderName ?? null;
+    const targetSubfolder =
+      targetSubfolderName && selectedFolder?.subfolders
+        ? this.findSubfolderByPath(selectedFolder.subfolders, targetSubfolderName)
+        : null;
+
     const event = new CustomEvent('folder-selected', {
       detail: {
         folderId: selectedFolder?.id ?? null,
-        subfolderId: null,
+        subfolderId: targetSubfolder?.id ?? null,
         activeView: 'folder',
         folderName,
-        subfolderName: null,
+        subfolderName: targetSubfolderName,
         folder: selectedFolder ?? null,
         images,
       },
@@ -445,7 +653,9 @@ export class AppSidebar extends LitElement {
       composed: true,
     });
     this.dispatchEvent(event);
-    window.dispatchEvent(event);
+    if (!this.isConnected) {
+      window.dispatchEvent(event);
+    }
   }
 
   private dispatchSelectionEvent() {
@@ -474,7 +684,9 @@ export class AppSidebar extends LitElement {
     });
 
     this.dispatchEvent(event);
-    window.dispatchEvent(event);
+    if (!this.isConnected) {
+      window.dispatchEvent(event);
+    }
   }
 
   private toggleAddFolderInput() {

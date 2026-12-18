@@ -52,7 +52,12 @@ function registerMediaProtocol(): void {
           return net.fetch(pathToFileURL(targetPath).toString());
         }
       } else if (parsed.hostname === 'external') {
-        const rawExternal = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+        let rawExternal = decodeURIComponent(parsed.pathname);
+        if (/^\/+[A-Za-z]:/.test(rawExternal)) {
+          rawExternal = rawExternal.replace(/^\/+/, '');
+        } else if (rawExternal.startsWith('//')) {
+          rawExternal = rawExternal.replace(/^\/+/, '/');
+        }
         const resolved = path.resolve(rawExternal);
         if (fs.existsSync(resolved)) {
           return net.fetch(pathToFileURL(resolved).toString());

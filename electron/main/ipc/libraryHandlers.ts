@@ -119,7 +119,12 @@ export function registerLibraryHandlers(): void {
       if (!payload || !Array.isArray(payload.files) || payload.files.length === 0) {
         throw new Error('No files provided for upload');
       }
-      return saveUploadedImages(payload.folder, payload.subfolder, payload.files);
+      const saved = saveUploadedImages(payload.folder, payload.subfolder, payload.files);
+      const ingested = await galleryDataService.ingestUploadedImages(
+        payload.folder || 'General',
+        saved
+      );
+      return ingested.images;
     }
   );
 

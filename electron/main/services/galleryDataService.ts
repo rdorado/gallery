@@ -2,6 +2,7 @@ import { getDb, type SqliteDb } from '../../../src/shared/database/db.js';
 import type {
   DirectoryImportResult,
   FolderItem,
+  ImageCardItem,
   PaginatedImagesQuery,
   PaginatedImagesResult,
   ReconciliationSummary,
@@ -125,20 +126,80 @@ export class GalleryDataService {
   ): Promise<DirectoryImportResult> {
     const db = customDb || (await getDb());
     const existingFolders = await folderRegistryService.getRegisteredFolders(db);
-    const existing = existingFolders.find(
-      (f) =>
-        f.path === imported.rootPath ||
-        f.name.toLowerCase() === imported.folderName.toLowerCase()
-    );
+    const isWindows = process.platform === 'win32';
+    const existing = existingFolders.find((f) => {
+      const pathMatch =
+        Boolean(f.path && imported.rootPath) &&
+        (isWindows
+          ? f.path!.toLowerCase() === imported.rootPath.toLowerCase()
+          : f.path === imported.rootPath);
+      return pathMatch || f.name.toLowerCase() === imported.folderName.toLowerCase();
+    });
 
     const folderId = existing?.id || `f-${Date.now()}`;
+    const folderItem: FolderItem = existing
+      ? {
+          ...existing,
+          path: imported.rootPath,
+          expanded: true,
+          subfolders: imported.subfolders,
+          itemCount: imported.images.length,
+        }
+      : {
+          id: folderId,
+          name: imported.folderName,
+          path: imported.rootPath,
+          itemCount: imported.images.length,
+          expanded: true,
+          subfolders: imported.subfolders,
+        };
+
+    if (!existing) {
+      await folderRegistryService.registerDirectoryFolder(folderItem, db);
+    } else {
+      const nextFolders = existingFolders.map((f) => (f.id === existing.id ? folderItem : f));
+      await folderRegistryService.saveFolders(nextFolders, db);
+    }
+
+    await imageIndexService.ensureFolderRow(folderItem, db);
+    const scopedImages = imported.images.map((img) => ({ ...img, folderId }));
+    await imageIndexService.upsertImages(folderId, scopedImages, db);
+    const refreshed =
+      (await folderRegistryService.refreshFolderTreeCounts(folderId, db)) || folderItem;
+
+    const resolved = folderRegistryService.resolveDiskPath(refreshed);
+    if (resolved) {
+      fileSystemSyncService.startWatchingFolder(resolved);
+    }
+
+    return {
+      ...imported,
+      folder: refreshed,
+      images: scopedImages,
+    };
+  }
+
+  public async ingestUploadedImages(
+    folderName: string,
+    uploadedImages: ImageCardItem[],
+    customDb?: SqliteDb
+  ): Promise<{ folder: FolderItem; images: ImageCardItem[] }> {
+    const db = customDb || (await getDb());
+    const cleanName = folderName.trim() || 'General';
+    const existingFolders = await folderRegistryService.getRegisteredFolders(db);
+    const existing = existingFolders.find(
+      (f) => f.name.toLowerCase() === cleanName.toLowerCase()
+    );
+
+    const folderId =
+      existing?.id || `f-${cleanName}`.replace(/[^a-zA-Z0-9-]/g, '_');
     const folderItem: FolderItem = existing || {
       id: folderId,
-      name: imported.folderName,
-      path: imported.rootPath,
-      itemCount: imported.images.length,
+      name: cleanName,
+      path: `/local/${cleanName}`,
+      itemCount: uploadedImages.length,
       expanded: true,
-      subfolders: imported.subfolders,
+      subfolders: [],
     };
 
     if (!existing) {
@@ -146,18 +207,35 @@ export class GalleryDataService {
     }
 
     await imageIndexService.ensureFolderRow(folderItem, db);
-    await imageIndexService.upsertImages(folderId, imported.images, db);
-    await folderRegistryService.refreshFolderTreeCounts(folderId, db);
+    const scopedImages = uploadedImages.map((img) => ({
+      ...img,
+      folderId,
+      folderName: cleanName,
+    }));
+    await imageIndexService.upsertImages(folderId, scopedImages, db);
 
-    const resolved = folderRegistryService.resolveDiskPath(folderItem);
+    const refreshedFolder =
+      (await folderRegistryService.refreshFolderTreeCounts(folderId, db)) || folderItem;
+
+    const resolved = folderRegistryService.resolveDiskPath(refreshedFolder);
     if (resolved) {
       fileSystemSyncService.startWatchingFolder(resolved);
     }
 
-    return {
-      ...imported,
-      images: imported.images.map((img) => ({ ...img, folderId })),
-    };
+    const hydratedImages: ImageCardItem[] = [];
+    for (const img of scopedImages) {
+      const fromDb = await imageIndexService.getImageById(img.id, db);
+      hydratedImages.push(fromDb || img);
+    }
+
+    const updatedFolders = await folderRegistryService.getRegisteredFolders(db);
+    this.broadcast({
+      type: 'folder-counts-updated',
+      folderId,
+      folders: updatedFolders,
+    });
+
+    return { folder: refreshedFolder, images: hydratedImages };
   }
 
   public async queryImages(

@@ -42,8 +42,9 @@ describe('FileScanner Security & Disk Scanning', () => {
     );
   });
 
-  it('sanitizes uploaded filenames and strips directory prefixes', () => {
+  it('sanitizes uploaded filenames and strips POSIX or Windows directory prefixes', () => {
     expect(sanitizeFileName('../../evil/photo.png')).toBe('photo.png');
+    expect(sanitizeFileName('C:\\Users\\Alice\\Pictures\\sunset.jpg')).toBe('sunset.jpg');
     expect(() => sanitizeFileName('..')).toThrow(/Invalid file name/);
     expect(() => sanitizeFileName('')).toThrow(/Invalid file name/);
   });

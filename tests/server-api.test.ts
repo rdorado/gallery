@@ -392,5 +392,63 @@ describe('Server API Endpoints', () => {
       expect(foldersRes.status).toBe(200);
       expect(foldersRes.body.folders).toEqual([]);
     });
+
+    it('should persist uploaded folder images in SQLite across reload queries', async () => {
+      await request(app).post('/api/reset-db');
+
+      const folderPayload = [
+        {
+          id: 'f-reload-1',
+          name: 'ReloadTrip',
+          path: '/local/ReloadTrip',
+          itemCount: 1,
+          expanded: true,
+          subfolders: [],
+        },
+      ];
+      const saveRes = await request(app).post('/api/folders').send({ folders: folderPayload });
+      expect(saveRes.status).toBe(200);
+
+      const dummyPng =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+      const uploadRes = await request(app)
+        .post('/api/upload-images')
+        .send({
+          folder: 'ReloadTrip',
+          files: [
+            { name: 'beach.png', data: dummyPng },
+            { name: 'sunset.png', subfolder: 'Day1\\Evening', data: dummyPng },
+          ],
+        });
+      expect(uploadRes.status).toBe(200);
+      expect(uploadRes.body.count).toBe(2);
+
+      // Simulate full reload: query persisted folders and paginated images from SQLite
+      const foldersAfterReload = await request(app).get('/api/folders');
+      expect(foldersAfterReload.status).toBe(200);
+      expect(foldersAfterReload.body.folders.some((f: any) => f.name === 'ReloadTrip')).toBe(true);
+
+      const rootQuery = await request(app).post('/api/images/query').send({
+        activeView: 'folder',
+        folderId: 'f-reload-1',
+        folderName: 'ReloadTrip',
+        subfolderName: null,
+        offset: 0,
+        limit: 50,
+      });
+      expect(rootQuery.status).toBe(200);
+      expect(rootQuery.body.items.map((i: any) => i.name)).toEqual(['beach.png']);
+
+      const subQuery = await request(app).post('/api/images/query').send({
+        activeView: 'folder',
+        folderId: 'f-reload-1',
+        folderName: 'ReloadTrip',
+        subfolderName: 'Day1/Evening',
+        offset: 0,
+        limit: 50,
+      });
+      expect(subQuery.status).toBe(200);
+      expect(subQuery.body.items.map((i: any) => i.name)).toEqual(['sunset.png']);
+    });
   });
 });

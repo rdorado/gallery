@@ -100,6 +100,7 @@ export class ImageGrid extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     window.addEventListener('folder-selected', this.handleFolderSelected as EventListener);
+    window.addEventListener('folder-upload-synced', this.handleFolderUploadSynced as EventListener);
     window.addEventListener('toggle-favorite', this.handleToggleFavoriteEvent as EventListener);
     window.addEventListener(
       'image-galleries-updated',
@@ -136,6 +137,7 @@ export class ImageGrid extends LitElement {
   disconnectedCallback() {
     super.disconnectedCallback();
     window.removeEventListener('folder-selected', this.handleFolderSelected as EventListener);
+    window.removeEventListener('folder-upload-synced', this.handleFolderUploadSynced as EventListener);
     window.removeEventListener('toggle-favorite', this.handleToggleFavoriteEvent as EventListener);
     window.removeEventListener(
       'image-galleries-updated',
@@ -335,6 +337,45 @@ export class ImageGrid extends LitElement {
     }
   };
 
+  private handleFolderUploadSynced = (
+    e: CustomEvent<{ folderName?: string; folderId?: string; images?: ImageCardItem[] }>
+  ) => {
+    const folderName = e.detail?.folderName;
+    if (!folderName) return;
+
+    const norm = folderName.toLowerCase().trim();
+    this.clientObjectUrlFolders.delete(norm);
+
+    const oldBlobs = libraryStore
+      .getState()
+      .allImages.filter(
+        (img) =>
+          img.folderName?.toLowerCase().trim() === norm &&
+          img.src.startsWith('blob:')
+      );
+
+    if (Array.isArray(e.detail?.images) && e.detail.images.length > 0) {
+      libraryStore.getState().replaceFolderImages(folderName, e.detail.folderId, e.detail.images);
+      if (typeof URL !== 'undefined' && URL.revokeObjectURL) {
+        for (const old of oldBlobs) {
+          try {
+            URL.revokeObjectURL(old.src);
+          } catch {
+            // Ignore revoke failures
+          }
+        }
+      }
+    }
+
+    const lib = libraryStore.getState();
+    const isViewingSynced =
+      lib.activeView === 'all' ||
+      (lib.activeView === 'folder' && lib.selectedFolderName?.toLowerCase().trim() === norm);
+    if (isViewingSynced && !this.manualOverride) {
+      void this.fetchQueryPage(true);
+    }
+  };
+
   private handleToggleFavoriteEvent = (
     e: CustomEvent<{ imageId: string; isFavorite?: boolean }>
   ) => {
@@ -527,9 +568,17 @@ export class ImageGrid extends LitElement {
           const res = await platformBridge.requestThumbnails(pendingVisible, epoch);
           if (res?.results?.length) {
             libraryStore.getState().applyThumbnailBatchUpdates(res.results);
+            const stillPending = res.results.some(
+              (r) => r.status === 'Queued' || r.status === 'Processing'
+            );
+            if (stillPending && this.isConnected) {
+              this.requestUpdate();
+            }
           }
         } catch {
-          // Ignore offline errors
+          libraryStore.getState().applyThumbnailBatchUpdates(
+            pendingVisible.map((p) => ({ imageId: p.imageId, status: 'Failed' }))
+          );
         }
       }, 650);
     }
@@ -548,7 +597,9 @@ export class ImageGrid extends LitElement {
           libraryStore.getState().applyThumbnailBatchUpdates(res.results);
         }
       } catch {
-        // Ignore offline/unit-test errors
+        libraryStore.getState().applyThumbnailBatchUpdates(
+          requests.map((r) => ({ imageId: r.imageId, status: 'Failed' }))
+        );
       }
     }, 30);
   }

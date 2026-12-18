@@ -215,6 +215,7 @@ export interface UploadFilePayload {
 export interface DirectoryImportResult {
   folderName: string;
   rootPath: string;
+  folder?: FolderItem;
   subfolders: SubfolderItem[];
   directFileCount: number;
   images: ImageCardItem[];

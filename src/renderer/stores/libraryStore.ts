@@ -33,6 +33,11 @@ export interface LibraryState {
   setFolders: (folders: FolderItem[]) => void;
   setAllImages: (images: ImageCardItem[]) => void;
   mergeImages: (images: ImageCardItem[]) => void;
+  replaceFolderImages: (
+    folderName: string,
+    folderId: string | null | undefined,
+    incoming: ImageCardItem[]
+  ) => void;
   setSelection: (payload: {
     activeView: ActiveViewType;
     folderId?: string | null;
@@ -43,6 +48,7 @@ export interface LibraryState {
   toggleFolderExpand: (id: string) => void;
   toggleSubfolderExpand: (subfolderId: string) => void;
   addFolder: (folder: FolderItem, persist?: boolean) => void;
+  upsertFolder: (folder: FolderItem, select?: boolean) => void;
   deleteFolder: (id: string) => void;
   updateFolderCountsFromImages: (images: ImageCardItem[]) => void;
   toggleFavorite: (imageId: string, forcedState?: boolean, explicitImage?: ImageCardItem) => Promise<void>;
@@ -169,16 +175,19 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
 
   setFolders: (folders) => set({ folders }),
 
-  setAllImages: (allImages) =>
+  setAllImages: (allImages) => {
+    ++latestQuerySeq;
     set({
       allImages,
       totalCount: allImages.length,
       totalSizeBytes: allImages.reduce((sum, img) => sum + (img.sizeBytes || 0), 0),
       hasMore: false,
       favoriteCount: allImages.filter((img) => img.isFavorite).length,
-    }),
+    });
+  },
 
-  mergeImages: (incoming) =>
+  mergeImages: (incoming) => {
+    ++latestQuerySeq;
     set((state) => {
       const merged = mergeImageLists(state.allImages, incoming);
       return {
@@ -187,7 +196,27 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
         totalSizeBytes: merged.reduce((sum, img) => sum + (img.sizeBytes || 0), 0),
         favoriteCount: merged.filter((img) => img.isFavorite).length,
       };
-    }),
+    });
+  },
+
+  replaceFolderImages: (folderName, folderId, incoming) => {
+    ++latestQuerySeq;
+    const normName = folderName.toLowerCase().trim();
+    set((state) => {
+      const kept = state.allImages.filter((img) => {
+        const matchName = img.folderName?.toLowerCase().trim() === normName;
+        const matchId = Boolean(folderId && img.folderId === folderId);
+        return !matchName && !matchId;
+      });
+      const merged = mergeImageLists(kept, incoming);
+      return {
+        allImages: merged,
+        totalCount: merged.length,
+        totalSizeBytes: merged.reduce((sum, img) => sum + (img.sizeBytes || 0), 0),
+        favoriteCount: merged.filter((img) => img.isFavorite).length,
+      };
+    });
+  },
 
   setSelection: ({ activeView, folderId = null, subfolderId = null, folderName = null, subfolderName = null }) =>
     set((state) => ({
@@ -217,15 +246,30 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
   addFolder: (folder, persist = true) => {
     set((state) => {
       const existing = state.folders.find(
-        (f) => f.name.toLowerCase() === folder.name.toLowerCase()
+        (f) => f.id === folder.id || f.name.toLowerCase() === folder.name.toLowerCase()
       );
       if (existing) {
+        const updatedExisting: FolderItem = {
+          ...existing,
+          path: folder.path || existing.path,
+          expanded: true,
+          itemCount:
+            typeof folder.itemCount === 'number' && folder.itemCount > 0
+              ? folder.itemCount
+              : existing.itemCount,
+          subfolders:
+            folder.subfolders && folder.subfolders.length > 0
+              ? folder.subfolders
+              : existing.subfolders,
+        };
         return {
+          folders: state.folders.map((f) => (f.id === existing.id ? updatedExisting : f)),
           activeView: 'folder' as ActiveViewType,
           selectedFolderId: existing.id,
           selectedSubfolderId: null,
           selectedFolderName: existing.name,
           selectedSubfolderName: null,
+          navigationEpoch: state.navigationEpoch + 1,
         };
       }
       return {
@@ -235,11 +279,35 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
         selectedSubfolderId: null,
         selectedFolderName: folder.name,
         selectedSubfolderName: null,
+        navigationEpoch: state.navigationEpoch + 1,
       };
     });
     if (persist) {
       void get().persistFolders();
     }
+  },
+
+  upsertFolder: (folder, select = false) => {
+    set((state) => {
+      const existing = state.folders.find(
+        (f) => f.id === folder.id || f.name.toLowerCase() === folder.name.toLowerCase()
+      );
+      const nextFolders = existing
+        ? state.folders.map((f) => (f.id === existing.id ? { ...f, ...folder } : f))
+        : [...state.folders, folder];
+      if (!select) {
+        return { folders: nextFolders };
+      }
+      return {
+        folders: nextFolders,
+        activeView: 'folder' as ActiveViewType,
+        selectedFolderId: folder.id,
+        selectedSubfolderId: null,
+        selectedFolderName: folder.name,
+        selectedSubfolderName: null,
+        navigationEpoch: state.navigationEpoch + 1,
+      };
+    });
   },
 
   deleteFolder: (id) => {
@@ -351,13 +419,27 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
       const folders = await platformBridge.getFolders();
       if (Array.isArray(folders) && folders.length > 0) {
         set((state) => {
-          const validSelection = folders.some((f) => f.id === state.selectedFolderId);
+          const matched =
+            folders.find((f) => f.id === state.selectedFolderId) ||
+            (state.selectedFolderName
+              ? folders.find(
+                  (f) => f.name.toLowerCase() === state.selectedFolderName!.toLowerCase()
+                )
+              : undefined);
           const first = folders[0];
+          const keepView =
+            Boolean(matched) ||
+            state.activeView === 'favorites' ||
+            state.activeView === 'gallery';
           return {
             folders,
-            selectedFolderId: validSelection ? state.selectedFolderId : (first?.id ?? null),
-            selectedFolderName: validSelection ? state.selectedFolderName : (first?.name ?? null),
-            activeView: validSelection ? state.activeView : 'folder',
+            selectedFolderId: matched ? matched.id : keepView ? state.selectedFolderId : (first?.id ?? null),
+            selectedFolderName: matched
+              ? matched.name
+              : keepView
+                ? state.selectedFolderName
+                : (first?.name ?? null),
+            activeView: keepView ? state.activeView : 'folder',
           };
         });
       }

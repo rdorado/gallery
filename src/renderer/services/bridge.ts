@@ -32,13 +32,29 @@ export function isElectronRuntime(): boolean {
   return typeof window !== 'undefined' && Boolean(window.electronAPI);
 }
 
+function safeDecodeSegment(seg: string): string {
+  try {
+    return decodeURIComponent(seg);
+  } catch {
+    return seg;
+  }
+}
+
 /**
  * Resolves image URLs for either Express `/images/...` or Electron custom `media://local/...`.
  */
 export function resolveImageSrc(src: string): string {
   if (!src) return '';
-  if (isElectronRuntime() && src.startsWith('/images/')) {
-    return `media://local/${src.slice('/images/'.length)}`;
+  if (src.startsWith('/images/')) {
+    const encodedSuffix = src
+      .slice('/images/'.length)
+      .split('/')
+      .map((seg) => encodeURIComponent(safeDecodeSegment(seg)))
+      .join('/');
+    if (isElectronRuntime()) {
+      return `media://local/${encodedSuffix}`;
+    }
+    return `/images/${encodedSuffix}`;
   }
   return src;
 }

@@ -328,7 +328,21 @@ export class ThumbnailCacheService {
       variant
     );
 
-    fs.renameSync(tempFilePath, finalPath);
+    try {
+      fs.renameSync(tempFilePath, finalPath);
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY' || code === 'EXDEV') {
+        fs.copyFileSync(tempFilePath, finalPath);
+        try {
+          fs.unlinkSync(tempFilePath);
+        } catch {
+          // Ignore temp cleanup failure on Windows lock
+        }
+      } else {
+        throw err;
+      }
+    }
 
     if (previous?.cache_path && previous.cache_path !== finalPath && fs.existsSync(previous.cache_path)) {
       try {

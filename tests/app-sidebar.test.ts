@@ -513,5 +513,91 @@ describe('AppSidebar Component', () => {
       expect(element.selectedGalleryName).toBeNull();
       expect(element.activeView).toBe('folder');
     });
+
+    it('should parse Windows backslash webkitRelativePath and deep nested subfolders cleanly', async () => {
+      const fileInput = element.querySelector('#folder-picker-input') as HTMLInputElement;
+      const winFile = new File(['img-bytes'], 'coast.jpg', { type: 'image/jpeg' });
+      Object.defineProperty(winFile, 'webkitRelativePath', {
+        value: 'WinPhotos\\2026\\Coast\\coast.jpg',
+      });
+
+      Object.defineProperty(fileInput, 'files', {
+        value: [winFile],
+        writable: true,
+      });
+
+      let eventDetail: Record<string, any> | null = null;
+      window.addEventListener(
+        'folder-selected',
+        ((e: CustomEvent) => {
+          eventDetail = e.detail;
+        }) as EventListener,
+        { once: true }
+      );
+
+      fileInput.dispatchEvent(new Event('change'));
+      await element.updateComplete;
+
+      expect(element.folders.some((f) => f.name === 'WinPhotos')).toBe(true);
+      expect(eventDetail).not.toBeNull();
+      expect(eventDetail?.images).toHaveLength(1);
+      expect(eventDetail?.images[0].subfolderName).toBe('2026/Coast');
+      expect(eventDetail?.subfolderName).toBe('2026/Coast');
+    });
+
+    it('should handle showDirectoryPicker [name, handle] tuples and already-added directories cleanly', async () => {
+      const mockPng = new File(['png-bytes'], 'cover.png', { type: 'image/png' });
+      const mockHandle = {
+        name: 'TuplePhotos',
+        kind: 'directory',
+        async *entries() {
+          yield [
+            'cover.png',
+            {
+              kind: 'file',
+              name: 'cover.png',
+              getFile: async () => mockPng,
+            },
+          ];
+        },
+        [Symbol.asyncIterator]() {
+          return this.entries();
+        },
+      };
+
+      const prevPicker = (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker;
+      (window as unknown as { showDirectoryPicker: unknown }).showDirectoryPicker = async () => mockHandle;
+
+      // Pre-populate folder as already added in sidebar
+      element.folders = [
+        { id: 'f-existing', name: 'TuplePhotos', path: '/local/TuplePhotos', itemCount: 0, expanded: true, subfolders: [] },
+      ];
+      await element.updateComplete;
+
+      const selectedEvents: Array<Record<string, any>> = [];
+      const listener = ((e: CustomEvent) => selectedEvents.push(e.detail)) as EventListener;
+      window.addEventListener('folder-selected', listener);
+
+      try {
+        const addBtn = element.querySelector('#add-folder-btn') as HTMLButtonElement;
+        addBtn.click();
+        await new Promise((r) => setTimeout(r, 30));
+        await element.updateComplete;
+
+        expect(selectedEvents).toHaveLength(1);
+        expect(selectedEvents[0].folderName).toBe('TuplePhotos');
+        expect(selectedEvents[0].images).toHaveLength(1);
+        expect(selectedEvents[0].images[0].name).toBe('cover.png');
+        const updated = element.folders.find((f) => f.id === 'f-existing');
+        expect(updated?.itemCount).toBe(1);
+      } finally {
+        window.removeEventListener('folder-selected', listener);
+        if (prevPicker === undefined) {
+          delete (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker;
+        } else {
+          (window as unknown as { showDirectoryPicker: unknown }).showDirectoryPicker = prevPicker;
+        }
+      }
+    });
   });
 });

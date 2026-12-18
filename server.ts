@@ -4,16 +4,15 @@ import path from 'path';
 import {
   getImagesBaseDir,
   saveUploadedImages,
-  scanFoldersFromDisk,
   scanImagesFromDisk,
 } from './electron/main/services/fileScanner.js';
+import { folderRegistryService } from './electron/main/services/folderRegistryService.js';
 import { galleryDataService } from './electron/main/services/galleryDataService.js';
 import { thumbnailCacheService } from './electron/main/services/thumbnailCacheService.js';
 import {
   cleanDatabase,
   deleteGalleryById,
   getAllFavorites,
-  getAllFolders,
   getAllGalleries,
   getAllImageTagRelations,
   getFavoriteImageIds,
@@ -21,7 +20,6 @@ import {
   getImageTags,
   removeGalleryImageRelation,
   removeImageTagRelation,
-  saveAllFolders,
   saveAllGalleries,
   saveFavorite,
   saveGalleryImageRelation,
@@ -65,19 +63,9 @@ app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', app: 'Gallery Electron App' });
 });
 
-let dbHasBeenInitialized = false;
-
 app.get('/api/folders', async (_req, res) => {
   try {
-    let folders = await getAllFolders();
-    if (!dbHasBeenInitialized && folders.length === 0) {
-      dbHasBeenInitialized = true;
-      const diskFolders = scanFoldersFromDisk();
-      if (diskFolders.length > 0) {
-        await saveAllFolders(diskFolders);
-        folders = diskFolders;
-      }
-    }
+    const folders = await galleryDataService.getFolders();
     res.json({ success: true, folders });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
@@ -91,9 +79,8 @@ app.post('/api/folders', async (req, res) => {
     if (!Array.isArray(folders)) {
       return res.status(400).json({ success: false, error: 'Invalid folders array' });
     }
-    dbHasBeenInitialized = true;
-    await saveAllFolders(folders);
-    return res.json({ success: true, folders });
+    const saved = await galleryDataService.saveFolders(folders);
+    return res.json({ success: true, folders: saved });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     return res.status(500).json({ success: false, error: message });
@@ -394,14 +381,23 @@ app.get('/api/events', (req, res) => {
   });
 });
 
-app.post('/api/upload-images', (req, res) => {
+app.post('/api/upload-images', async (req, res) => {
   try {
     const { folder, subfolder, files } = req.body;
     if (!Array.isArray(files) || files.length === 0) {
       return res.status(400).json({ success: false, error: 'No files provided' });
     }
     const uploadedImages = saveUploadedImages(folder, subfolder, files);
-    return res.json({ success: true, count: uploadedImages.length, images: uploadedImages });
+    const ingested = await galleryDataService.ingestUploadedImages(
+      typeof folder === 'string' && folder.trim() ? folder.trim() : 'General',
+      uploadedImages
+    );
+    return res.json({
+      success: true,
+      count: ingested.images.length,
+      folder: ingested.folder,
+      images: ingested.images,
+    });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     return res.status(500).json({ success: false, error: message });
