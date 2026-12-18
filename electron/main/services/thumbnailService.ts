@@ -9,7 +9,10 @@ import type {
 } from '../../../src/shared/types/domain.js';
 import { imageIndexService } from './imageIndexService.js';
 import { imageWorkerHost } from './imageWorkerHost.js';
-import { thumbnailCacheService } from './thumbnailCacheService.js';
+import {
+  THUMBNAIL_GENERATOR_VERSION,
+  thumbnailCacheService,
+} from './thumbnailCacheService.js';
 import { thumbnailTaskQueue } from './thumbnailTaskQueue.js';
 
 export type ThumbnailSyncListener = (event: SyncEventPayload) => void;
@@ -83,6 +86,17 @@ export class ThumbnailService {
           height: validated.height ?? undefined,
         });
         continue;
+      }
+
+      if (validated && validated.status === 'Failed') {
+        const versionMatch = validated.generatorVersion === THUMBNAIL_GENERATOR_VERSION;
+        const sizeMatch = sourceSize === 0 || validated.sourceSizeBytes === sourceSize;
+        const mtimeMatch =
+          sourceMtime === 0 || Math.abs(validated.sourceMtimeMs - sourceMtime) <= 1;
+        if (versionMatch && sizeMatch && mtimeMatch) {
+          results.push({ imageId: image.id, status: 'Failed' });
+          continue;
+        }
       }
 
       const cacheKey = thumbnailCacheService.computeCacheKey(

@@ -232,4 +232,51 @@ describe('Thumbnail Cache, Task Queue, and Sharp WebP Generator', () => {
     await thumbnailCacheService.clearAll(db);
     await db.close();
   });
+
+  it('does not re-queue unchanged images whose thumbnail generation already Failed', async () => {
+    const db = await open({ filename: dbPath, driver: sqlite3.Database });
+    await db.exec('PRAGMA foreign_keys = ON;');
+    await ensureTables(db);
+
+    const corruptPath = path.join(sourceDir, 'corrupt.jpg');
+    fs.writeFileSync(corruptPath, Buffer.from('not-a-valid-jpeg'));
+    const stat = fs.statSync(corruptPath);
+
+    await db.run(
+      `INSERT INTO folders (id, name, path) VALUES ('f-bad', 'Bad', ?)`,
+      sourceDir
+    );
+    await db.run(
+      `INSERT INTO images (id, name, folder_id, absolute_path, relative_path, extension, size_bytes, mtime_ms, format)
+       VALUES ('img-bad', 'corrupt.jpg', 'f-bad', ?, 'corrupt.jpg', '.jpg', ?, ?, 'JPG')`,
+      corruptPath,
+      stat.size,
+      stat.mtimeMs
+    );
+
+    const { thumbnailCacheService } = await import(
+      '../electron/main/services/thumbnailCacheService.js'
+    );
+    thumbnailCacheService.configure({ cacheDir, maxDiskBytes: 64 * 1024 * 1024 });
+
+    const service = new ThumbnailService();
+    const first = await service.requestThumbnails(
+      [{ imageId: 'img-bad', priority: 'CRITICAL' }],
+      1,
+      db
+    );
+    expect(first.results[0].status).toBe('Queued');
+    await thumbnailTaskQueue.waitForIdle();
+
+    const second = await service.requestThumbnails(
+      [{ imageId: 'img-bad', priority: 'CRITICAL' }],
+      2,
+      db
+    );
+    expect(second.results).toEqual([{ imageId: 'img-bad', status: 'Failed' }]);
+    expect(thumbnailTaskQueue.getStats()).toEqual({ queued: 0, active: 0, epoch: 1 });
+
+    await thumbnailCacheService.clearAll(db);
+    await db.close();
+  });
 });

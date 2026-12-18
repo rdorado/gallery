@@ -280,6 +280,10 @@ export class GalleryDataService {
   }
 
   public async shutdown(): Promise<void> {
+    if (this.initPromise) {
+      await this.initPromise.catch(() => {});
+    }
+    this.initialized = false;
     await fileSystemSyncService.stopAllWatchers();
   }
 }

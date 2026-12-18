@@ -47,10 +47,12 @@ export class ImageGrid extends LitElement {
   private filterQueryTimer: ReturnType<typeof setTimeout> | null = null;
   private thumbScheduleTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingReconcileTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingReconcileAttempts = 0;
   private lastRequestedThumbKey = '';
   private lastQuerySignature = '';
   private manualOverride = false;
   private clientObjectUrlFolders = new Set<string>();
+  private failedThumbnailIds = new Set<string>();
 
   private uiState = new StoreController(this, uiStore, (s) => ({
     layoutMode: s.layoutMode,
@@ -112,6 +114,9 @@ export class ImageGrid extends LitElement {
     window.addEventListener('image-tags-updated', this.handleImageTagsUpdated);
 
     this.unsubSyncEvents = platformBridge.onSyncEvent((event) => {
+      if (event.type === 'thumbnail-ready' && event.imageId) {
+        this.failedThumbnailIds.delete(event.imageId);
+      }
       libraryStore.getState().applySyncEvent(event);
       if (
         (event.type === 'file-modified' || event.type === 'file-renamed') &&
@@ -168,13 +173,11 @@ export class ImageGrid extends LitElement {
     this.resizeObserver = null;
   }
 
-  updated() {
-    this.attachScrollAndResizeObservers();
-    const ui = this.uiState.value;
-    const lib = this.libraryState.value;
-    const gal = this.galleryState.value;
-
-    const filterSig = JSON.stringify([
+  private computeFilterSignature(): string {
+    const ui = uiStore.getState();
+    const lib = libraryStore.getState();
+    const gal = galleryStore.getState();
+    return JSON.stringify([
       lib.activeView,
       lib.selectedFolderId,
       lib.selectedFolderName,
@@ -186,6 +189,11 @@ export class ImageGrid extends LitElement {
       ui.tagInputFilter,
       ui.sortOption,
     ]);
+  }
+
+  updated() {
+    this.attachScrollAndResizeObservers();
+    const filterSig = this.computeFilterSignature();
 
     if (this.lastQuerySignature && filterSig !== this.lastQuerySignature && !this.manualOverride) {
       this.lastQuerySignature = filterSig;
@@ -221,8 +229,14 @@ export class ImageGrid extends LitElement {
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver((entries) => {
         for (const entry of entries) {
-          this.viewportHeight = entry.contentRect.height;
-          this.containerWidth = entry.contentRect.width;
+          const nextH = Math.round(entry.contentRect.height);
+          const nextW = Math.round(entry.contentRect.width);
+          if (Math.abs(nextH - this.viewportHeight) >= 1) {
+            this.viewportHeight = nextH;
+          }
+          if (Math.abs(nextW - this.containerWidth) >= 1) {
+            this.containerWidth = nextW;
+          }
         }
       });
       this.resizeObserver.observe(el);
@@ -298,6 +312,16 @@ export class ImageGrid extends LitElement {
     const activeView = detail.activeView || 'folder';
 
     void platformBridge.cancelThumbnailTasks().catch(() => {});
+    if (this.filterQueryTimer) {
+      clearTimeout(this.filterQueryTimer);
+      this.filterQueryTimer = null;
+    }
+    if (this.pendingReconcileTimer) {
+      clearTimeout(this.pendingReconcileTimer);
+      this.pendingReconcileTimer = null;
+    }
+    this.pendingReconcileAttempts = 0;
+    this.lastRequestedThumbKey = '';
 
     libraryStore.getState().setSelection({
       activeView,
@@ -316,6 +340,8 @@ export class ImageGrid extends LitElement {
     } else {
       galleryStore.setState({ selectedGalleryId: null, selectedGalleryName: null });
     }
+
+    this.lastQuerySignature = this.computeFilterSignature();
 
     if (Array.isArray(detail.images) && detail.images.length > 0) {
       const hasClientUrls = detail.images.some(
@@ -345,6 +371,7 @@ export class ImageGrid extends LitElement {
 
     const norm = folderName.toLowerCase().trim();
     this.clientObjectUrlFolders.delete(norm);
+    this.lastRequestedThumbKey = '';
 
     const oldBlobs = libraryStore
       .getState()
@@ -355,6 +382,9 @@ export class ImageGrid extends LitElement {
       );
 
     if (Array.isArray(e.detail?.images) && e.detail.images.length > 0) {
+      for (const syncedImg of e.detail.images) {
+        this.failedThumbnailIds.delete(syncedImg.id);
+      }
       libraryStore.getState().replaceFolderImages(folderName, e.detail.folderId, e.detail.images);
       if (typeof URL !== 'undefined' && URL.revokeObjectURL) {
         for (const old of oldBlobs) {
@@ -529,6 +559,58 @@ export class ImageGrid extends LitElement {
     };
   }
 
+  private schedulePendingReconcile(
+    pendingVisible: ThumbnailRequestItem[],
+    epoch: number
+  ): void {
+    if (pendingVisible.length === 0 || this.pendingReconcileTimer || !this.isConnected) {
+      return;
+    }
+    const delayMs = Math.min(2000, 650 + this.pendingReconcileAttempts * 150);
+    this.pendingReconcileTimer = setTimeout(async () => {
+      this.pendingReconcileTimer = null;
+      if (!this.isConnected) return;
+      if (libraryStore.getState().navigationEpoch !== epoch) return;
+
+      try {
+        const res = await platformBridge.requestThumbnails(pendingVisible, epoch);
+        if (!this.isConnected || libraryStore.getState().navigationEpoch !== epoch) return;
+
+        if (res?.results?.length) {
+          libraryStore.getState().applyThumbnailBatchUpdates(res.results);
+          const stillPending = res.results.filter(
+            (r) => r.status === 'Queued' || r.status === 'Processing'
+          );
+          if (stillPending.length > 0) {
+            this.pendingReconcileAttempts += 1;
+            if (this.pendingReconcileAttempts < 20) {
+              const nextRequests = pendingVisible.filter((req) =>
+                stillPending.some((s) => s.imageId === req.imageId)
+              );
+              this.schedulePendingReconcile(nextRequests, epoch);
+            } else {
+              for (const s of stillPending) {
+                this.failedThumbnailIds.add(s.imageId);
+              }
+              libraryStore.getState().applyThumbnailBatchUpdates(
+                stillPending.map((s) => ({ imageId: s.imageId, status: 'Failed' }))
+              );
+            }
+          } else {
+            this.pendingReconcileAttempts = 0;
+          }
+        }
+      } catch {
+        for (const p of pendingVisible) {
+          this.failedThumbnailIds.add(p.imageId);
+        }
+        libraryStore.getState().applyThumbnailBatchUpdates(
+          pendingVisible.map((p) => ({ imageId: p.imageId, status: 'Failed' }))
+        );
+      }
+    }, delayMs);
+  }
+
   private scheduleThumbnailWindow(
     displayed: ImageCardItem[],
     win: VirtualWindow,
@@ -541,9 +623,24 @@ export class ImageGrid extends LitElement {
       for (let i = Math.max(0, from); i < Math.min(displayed.length, to); i++) {
         const img = displayed[i];
         if (!img || seen.has(img.id)) continue;
-        // Skip already-ready thumbnails or synthetic mock items without filesystem metadata
-        if (img.thumbnailStatus === 'Ready' || !img.thumbnailStatus) continue;
-        if (img.thumbnailStatus === 'Processing' || img.thumbnailStatus === 'Queued') continue;
+        // Skip terminal, in-flight, synthetic/SVG, or client-only items to prevent retry loops
+        if (
+          img.thumbnailStatus === 'Ready' ||
+          img.thumbnailStatus === 'Failed' ||
+          img.thumbnailStatus === 'Processing' ||
+          img.thumbnailStatus === 'Queued' ||
+          !img.thumbnailStatus
+        ) {
+          continue;
+        }
+        if (
+          img.format === 'SVG' ||
+          img.src.startsWith('blob:') ||
+          img.src.startsWith('data:') ||
+          this.failedThumbnailIds.has(img.id)
+        ) {
+          continue;
+        }
         seen.add(img.id);
         requests.push({ imageId: img.id, priority, variant: 'grid-320' });
       }
@@ -557,30 +654,18 @@ export class ImageGrid extends LitElement {
     const pendingVisible: ThumbnailRequestItem[] = [];
     for (let i = Math.max(0, win.startIndex); i < Math.min(displayed.length, win.preloadEndIndex); i++) {
       const img = displayed[i];
-      if (img && (img.thumbnailStatus === 'Queued' || img.thumbnailStatus === 'Processing')) {
+      if (
+        img &&
+        (img.thumbnailStatus === 'Queued' || img.thumbnailStatus === 'Processing') &&
+        !this.failedThumbnailIds.has(img.id)
+      ) {
         pendingVisible.push({ imageId: img.id, priority: 'HIGH', variant: 'grid-320' });
       }
     }
     if (pendingVisible.length > 0 && !this.pendingReconcileTimer) {
-      this.pendingReconcileTimer = setTimeout(async () => {
-        this.pendingReconcileTimer = null;
-        try {
-          const res = await platformBridge.requestThumbnails(pendingVisible, epoch);
-          if (res?.results?.length) {
-            libraryStore.getState().applyThumbnailBatchUpdates(res.results);
-            const stillPending = res.results.some(
-              (r) => r.status === 'Queued' || r.status === 'Processing'
-            );
-            if (stillPending && this.isConnected) {
-              this.requestUpdate();
-            }
-          }
-        } catch {
-          libraryStore.getState().applyThumbnailBatchUpdates(
-            pendingVisible.map((p) => ({ imageId: p.imageId, status: 'Failed' }))
-          );
-        }
-      }, 650);
+      this.schedulePendingReconcile(pendingVisible, epoch);
+    } else if (pendingVisible.length === 0) {
+      this.pendingReconcileAttempts = 0;
     }
 
     if (requests.length === 0) return;
@@ -591,12 +676,22 @@ export class ImageGrid extends LitElement {
 
     if (this.thumbScheduleTimer) clearTimeout(this.thumbScheduleTimer);
     this.thumbScheduleTimer = setTimeout(async () => {
+      if (!this.isConnected) return;
       try {
         const res = await platformBridge.requestThumbnails(requests, epoch);
+        if (!this.isConnected) return;
         if (res?.results?.length) {
+          for (const item of res.results) {
+            if (item.status === 'Failed') {
+              this.failedThumbnailIds.add(item.imageId);
+            }
+          }
           libraryStore.getState().applyThumbnailBatchUpdates(res.results);
         }
       } catch {
+        for (const r of requests) {
+          this.failedThumbnailIds.add(r.imageId);
+        }
         libraryStore.getState().applyThumbnailBatchUpdates(
           requests.map((r) => ({ imageId: r.imageId, status: 'Failed' }))
         );
@@ -606,7 +701,9 @@ export class ImageGrid extends LitElement {
 
   private renderCardMedia(img: ImageCardItem, imgClass: string) {
     const hasReadyThumb =
-      img.thumbnailStatus === 'Ready' && Boolean(img.thumbnailUrl || img.thumbnailKey);
+      img.thumbnailStatus === 'Ready' &&
+      !this.failedThumbnailIds.has(img.id) &&
+      Boolean(img.thumbnailUrl || img.thumbnailKey);
 
     if (hasReadyThumb) {
       return html`
@@ -618,11 +715,15 @@ export class ImageGrid extends LitElement {
           loading="lazy"
           @error=${(e: Event) => {
             const target = e.currentTarget as HTMLImageElement;
+            this.failedThumbnailIds.add(img.id);
             const fallback = resolveImageSrc(img.src);
             if (fallback && target.src !== fallback && !target.dataset.fallbackApplied) {
               target.dataset.fallbackApplied = '1';
               target.src = fallback;
             }
+            libraryStore
+              .getState()
+              .applyThumbnailBatchUpdates([{ imageId: img.id, status: 'Failed' }]);
           }}
         />
       `;

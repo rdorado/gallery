@@ -305,4 +305,90 @@ describe('ImageGrid Component', () => {
     expect(imgEl).not.toBeNull();
     expect(imgEl?.getAttribute('src')).toBe('blob:http://localhost:3000/1234-5678');
   });
+
+  it('should not re-request Failed thumbnails or reset broken thumbnail fallback on re-render', async () => {
+    const { vi } = await import('vitest');
+    const { platformBridge } = await import('../src/renderer/services/bridge.js');
+    const thumbSpy = vi.spyOn(platformBridge, 'requestThumbnails').mockResolvedValue({ results: [] });
+
+    try {
+      element.allImages = [
+        {
+          id: 'img-failed-1',
+          name: 'broken_thumb.jpg',
+          folderName: 'Photos',
+          src: '/images/Photos/broken_thumb.jpg',
+          dimensions: '800×600',
+          format: 'JPG',
+          thumbnailStatus: 'Failed',
+          isFavorite: false,
+        },
+        {
+          id: 'img-ready-broken',
+          name: 'missing_cache.png',
+          folderName: 'Photos',
+          src: '/images/Photos/missing_cache.png',
+          dimensions: '800×600',
+          format: 'PNG',
+          thumbnailStatus: 'Ready',
+          thumbnailKey: 'stale-key',
+          thumbnailUrl: '/api/thumbnails/stale-key',
+          isFavorite: false,
+        },
+      ];
+      await element.updateComplete;
+      await new Promise((r) => setTimeout(r, 80));
+
+      expect(thumbSpy).not.toHaveBeenCalled();
+
+      // Simulate broken cached thumbnail <img> triggering @error
+      const imgs = element.querySelectorAll('img');
+      expect(imgs.length).toBe(2);
+      expect(imgs[0].getAttribute('src')).toBe('/images/Photos/broken_thumb.jpg');
+      expect(imgs[1].getAttribute('src')).toBe('/api/thumbnails/stale-key');
+
+      imgs[1].dispatchEvent(new Event('error'));
+      await element.updateComplete;
+
+      // Subsequent renders must keep the direct fallback image instead of resetting back to /api/thumbnails/...
+      element.requestUpdate();
+      await element.updateComplete;
+      const updatedImgs = element.querySelectorAll('img');
+      expect(updatedImgs[1].getAttribute('src')).toBe('/images/Photos/missing_cache.png');
+      expect(thumbSpy).not.toHaveBeenCalled();
+    } finally {
+      thumbSpy.mockRestore();
+    }
+  });
+
+  it('should not fire a duplicate queryImages request after folder-selected updates view state', async () => {
+    const { vi } = await import('vitest');
+    const { platformBridge } = await import('../src/renderer/services/bridge.js');
+    const querySpy = vi.spyOn(platformBridge, 'queryImages').mockResolvedValue({
+      items: [],
+      totalCount: 0,
+      totalSizeBytes: 0,
+      offset: 0,
+      limit: 120,
+      hasMore: false,
+    });
+
+    try {
+      window.dispatchEvent(
+        new CustomEvent('folder-selected', {
+          detail: {
+            folderId: 'f-reload',
+            activeView: 'folder',
+            folderName: 'ReloadFolder',
+          },
+        })
+      );
+      await element.updateComplete;
+      await new Promise((r) => setTimeout(r, 150));
+
+      expect(querySpy).toHaveBeenCalledTimes(1);
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
 });

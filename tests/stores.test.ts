@@ -152,4 +152,44 @@ describe('Zustand Application Stores & Selectors', () => {
     expect(formatTotalByteSize(SAMPLE_IMAGES)).toBe('2.5 MB');
     expect(formatTotalByteSize([])).toBe('0 KB');
   });
+
+  it('libraryStore.applyThumbnailBatchUpdates avoids unnecessary array updates when values are unchanged', () => {
+    libraryStore.getState().setAllImages([
+      {
+        ...SAMPLE_IMAGES[0],
+        thumbnailStatus: 'Processing',
+      },
+    ]);
+    const initialRef = libraryStore.getState().allImages;
+
+    libraryStore.getState().applyThumbnailBatchUpdates([
+      {
+        imageId: 'img-1',
+        status: 'Processing',
+      },
+    ]);
+    expect(libraryStore.getState().allImages).toBe(initialRef);
+
+    libraryStore.getState().applyThumbnailBatchUpdates([
+      {
+        imageId: 'img-1',
+        status: 'Ready',
+        thumbnailKey: 'k1',
+        thumbnailUrl: '/api/thumbnails/k1',
+      },
+    ]);
+    const readyRef = libraryStore.getState().allImages;
+    expect(readyRef).not.toBe(initialRef);
+    expect(readyRef[0].thumbnailStatus).toBe('Ready');
+
+    libraryStore.getState().applyThumbnailBatchUpdates([
+      {
+        imageId: 'img-1',
+        status: 'Ready',
+        thumbnailKey: 'k1',
+        thumbnailUrl: '/api/thumbnails/k1',
+      },
+    ]);
+    expect(libraryStore.getState().allImages).toBe(readyRef);
+  });
 });

@@ -52,7 +52,14 @@ export class ImageWorkerHost {
         this.worker = null;
       });
 
-      worker.on('exit', () => {
+      worker.on('exit', (code) => {
+        if (this.pendingJobs.size > 0) {
+          const exitErr = new Error(`Image worker exited unexpectedly (code ${code})`);
+          for (const [, pending] of this.pendingJobs) {
+            pending.reject(exitErr);
+          }
+          this.pendingJobs.clear();
+        }
         this.worker = null;
       });
 

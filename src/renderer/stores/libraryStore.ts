@@ -500,16 +500,33 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
       const nextImages = state.allImages.map((img) => {
         const u = byId.get(img.id);
         if (!u) return img;
+        const nextUrl = u.status === 'Ready' ? (u.thumbnailUrl ?? img.thumbnailUrl) : undefined;
+        const nextKey = u.status === 'Ready' ? (u.thumbnailKey ?? img.thumbnailKey) : undefined;
+        const nextWidth = u.width ?? img.width;
+        const nextHeight = u.height ?? img.height;
+        const nextDims =
+          u.width && u.height ? `${u.width}×${u.height}` : img.dimensions;
+
+        if (
+          img.thumbnailStatus === u.status &&
+          img.thumbnailUrl === nextUrl &&
+          img.thumbnailKey === nextKey &&
+          img.width === nextWidth &&
+          img.height === nextHeight &&
+          img.dimensions === nextDims
+        ) {
+          return img;
+        }
+
         changed = true;
         return {
           ...img,
           thumbnailStatus: u.status,
-          thumbnailUrl: u.thumbnailUrl ?? img.thumbnailUrl,
-          thumbnailKey: u.thumbnailKey ?? img.thumbnailKey,
-          width: u.width ?? img.width,
-          height: u.height ?? img.height,
-          dimensions:
-            u.width && u.height ? `${u.width}×${u.height}` : img.dimensions,
+          thumbnailUrl: nextUrl,
+          thumbnailKey: nextKey,
+          width: nextWidth,
+          height: nextHeight,
+          dimensions: nextDims,
         };
       });
       return changed ? { allImages: nextImages } : state;

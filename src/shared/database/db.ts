@@ -166,37 +166,52 @@ export async function getDb(overridePath?: string): Promise<SqliteDb> {
   return instance;
 }
 
+const dbTransactionLocks = new WeakMap<SqliteDb, Promise<void>>();
+
 export async function runInTransaction<T>(
   db: SqliteDb,
   operation: () => Promise<T>
 ): Promise<T> {
+  const prevLock = dbTransactionLocks.get(db) ?? Promise.resolve();
+  let releaseLock!: () => void;
+  const currentLock = new Promise<void>((resolve) => {
+    releaseLock = resolve;
+  });
+  dbTransactionLocks.set(db, prevLock.then(() => currentLock, () => currentLock));
+
+  await prevLock.catch(() => {});
+
   try {
-    await db.exec('BEGIN TRANSACTION');
-  } catch (txErr: unknown) {
-    const msg = txErr instanceof Error ? txErr.message : String(txErr);
-    if (msg.includes('transaction')) {
+    try {
+      await db.exec('BEGIN TRANSACTION');
+    } catch (txErr: unknown) {
+      const msg = txErr instanceof Error ? txErr.message : String(txErr);
+      if (msg.includes('transaction')) {
+        try {
+          await db.exec('ROLLBACK');
+        } catch {
+          // Ignore rollback failure when clearing stale transaction
+        }
+        await db.exec('BEGIN TRANSACTION');
+      } else {
+        throw txErr;
+      }
+    }
+
+    try {
+      const result = await operation();
+      await db.exec('COMMIT');
+      return result;
+    } catch (err) {
       try {
         await db.exec('ROLLBACK');
       } catch {
-        // Ignore rollback failure when clearing stale transaction
+        // Ignore rollback errors
       }
-      await db.exec('BEGIN TRANSACTION');
-    } else {
-      throw txErr;
+      throw err;
     }
-  }
-
-  try {
-    const result = await operation();
-    await db.exec('COMMIT');
-    return result;
-  } catch (err) {
-    try {
-      await db.exec('ROLLBACK');
-    } catch {
-      // Ignore rollback errors
-    }
-    throw err;
+  } finally {
+    releaseLock();
   }
 }
 
