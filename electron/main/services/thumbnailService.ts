@@ -237,6 +237,15 @@ export class ThumbnailService {
         }
       }
 
+      // Re-verify record still exists in SQLite before committing so deleted rows are never resurrected
+      const stillIndexed = await imageIndexService.getImageById(imageId, db);
+      if (!stillIndexed || !isStillValid() || thumbnailTaskQueue.isImageDeleted(imageId)) {
+        if (fs.existsSync(tempOutputPath)) {
+          fs.unlinkSync(tempOutputPath);
+        }
+        return;
+      }
+
       const committed = await thumbnailCacheService.commitGeneratedThumbnail({
         imageId,
         variant,

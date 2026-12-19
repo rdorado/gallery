@@ -17,6 +17,20 @@ import {
   getImagesBaseDir,
   parseQuickDimensions,
 } from './fileScanner.js';
+import {
+  makeStableImageId,
+  normalizeSubfolderPath,
+} from '../../../src/shared/utils/pathUtils.js';
+
+function isDefinitelyMissing(filePath: string): boolean {
+  try {
+    fs.statSync(filePath);
+    return false;
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    return code === 'ENOENT' || code === 'ENOTDIR';
+  }
+}
 
 export interface IndexedImageRow {
   id: string;
@@ -127,15 +141,19 @@ export class ImageIndexService {
 
     const fileName = parts[parts.length - 1];
     const subfolderParts = parts.slice(0, -1);
-    const subfolderName = subfolderParts.length > 0 ? subfolderParts.join('/') : undefined;
+    const subfolderName =
+      subfolderParts.length > 0
+        ? normalizeSubfolderPath(subfolderParts.join('/')) || undefined
+        : undefined;
     const parsedDims = parseQuickDimensions(resolved, ext);
 
     const relativeUrlPath = isLocalMediaRoot
       ? `/${['images', folderName, ...parts].join('/')}`
       : parts.join('/');
 
-    const idPrefix = isLocalMediaRoot ? 'img' : 'img-ext';
-    const id = `${idPrefix}-${[folderName, ...parts].join('-')}`.replace(/[^a-zA-Z0-9-]/g, '_');
+    const id = isLocalMediaRoot
+      ? makeStableImageId('img', folderId, parts.join('/'), fileName)
+      : makeStableImageId('img-ext', folderRootDir, parts.join('/'), fileName);
     const src = isLocalMediaRoot
       ? relativeUrlPath
       : `media://external/${encodeURIComponent(resolved)}`;
@@ -298,7 +316,7 @@ export class ImageIndexService {
     );
 
     const missingOnDisk = (candidates || []).filter(
-      (c) => !c.absolute_path || !fs.existsSync(c.absolute_path)
+      (c) => !c.absolute_path || isDefinitelyMissing(c.absolute_path)
     );
     return missingOnDisk.length === 1 ? missingOnDisk[0] : null;
   }
@@ -343,7 +361,7 @@ export class ImageIndexService {
               fl.name AS folder_name,
               CASE WHEN EXISTS (
                 SELECT 1 FROM favorites fav
-                WHERE fav.image_id = i.id OR fav.image_name = i.name
+                WHERE fav.image_id = i.id
               ) THEN 1 ELSE 0 END AS is_favorite,
               t.id AS thumb_id,
               t.status AS thumb_status,
@@ -369,7 +387,7 @@ export class ImageIndexService {
               fl.name AS folder_name,
               CASE WHEN EXISTS (
                 SELECT 1 FROM favorites fav
-                WHERE fav.image_id = i.id OR fav.image_name = i.name
+                WHERE fav.image_id = i.id
               ) THEN 1 ELSE 0 END AS is_favorite,
               t.id AS thumb_id,
               t.status AS thumb_status,
@@ -424,7 +442,7 @@ export class ImageIndexService {
 
     if (query.activeView === 'favorites') {
       whereClauses.push(
-        `EXISTS (SELECT 1 FROM favorites fav WHERE fav.image_id = i.id OR fav.image_name = i.name)`
+        `EXISTS (SELECT 1 FROM favorites fav WHERE fav.image_id = i.id)`
       );
     } else if (
       query.activeView === 'gallery' &&
@@ -442,18 +460,23 @@ export class ImageIndexService {
         query.galleryId || '',
         (query.galleryName || query.galleryId || '').toLowerCase().trim()
       );
-    } else if (query.activeView === 'folder' && (query.folderName || query.folderId)) {
-      whereClauses.push(`(i.folder_id = ? OR LOWER(fl.name) = ?)`);
-      params.push(
-        query.folderId || '',
-        (query.folderName || '').toLowerCase().trim()
-      );
-
-      if (query.subfolderName) {
-        whereClauses.push(`LOWER(COALESCE(i.subfolder_name, '')) = ?`);
-        params.push(query.subfolderName.toLowerCase().trim());
+    } else if (query.activeView === 'folder' && (query.folderId || query.folderName)) {
+      if (query.folderId) {
+        whereClauses.push(`i.folder_id = ?`);
+        params.push(query.folderId);
       } else {
-        whereClauses.push(`(i.subfolder_name IS NULL OR i.subfolder_name = '')`);
+        whereClauses.push(`LOWER(fl.name) = ?`);
+        params.push((query.folderName || '').toLowerCase().trim());
+      }
+
+      const normSub = normalizeSubfolderPath(query.subfolderName);
+      if (normSub) {
+        whereClauses.push(
+          `TRIM(REPLACE(LOWER(COALESCE(i.subfolder_name, '')), '\\', '/'), '/') = ?`
+        );
+        params.push(normSub.toLowerCase());
+      } else {
+        whereClauses.push(`(i.subfolder_name IS NULL OR TRIM(i.subfolder_name) = '')`);
       }
     }
 
@@ -505,21 +528,21 @@ export class ImageIndexService {
 
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
-    let orderSql = 'i.name COLLATE NOCASE ASC';
+    let orderSql = 'i.name COLLATE NOCASE ASC, i.id ASC';
     switch (query.sortOption) {
       case 'name-desc':
-        orderSql = 'i.name COLLATE NOCASE DESC';
+        orderSql = 'i.name COLLATE NOCASE DESC, i.id ASC';
         break;
       case 'format':
-        orderSql = 'i.format COLLATE NOCASE ASC, i.name COLLATE NOCASE ASC';
+        orderSql = 'i.format COLLATE NOCASE ASC, i.name COLLATE NOCASE ASC, i.id ASC';
         break;
       case 'dimensions':
         orderSql =
-          '(COALESCE(i.width, 0) * COALESCE(i.height, 0)) DESC, COALESCE(i.dimensions, "") ASC, i.name COLLATE NOCASE ASC';
+          '(COALESCE(i.width, 0) * COALESCE(i.height, 0)) DESC, COALESCE(i.dimensions, "") ASC, i.name COLLATE NOCASE ASC, i.id ASC';
         break;
       case 'name-asc':
       default:
-        orderSql = 'i.name COLLATE NOCASE ASC';
+        orderSql = 'i.name COLLATE NOCASE ASC, i.id ASC';
         break;
     }
 
@@ -536,7 +559,7 @@ export class ImageIndexService {
               fl.name AS folder_name,
               CASE WHEN EXISTS (
                 SELECT 1 FROM favorites fav
-                WHERE fav.image_id = i.id OR fav.image_name = i.name
+                WHERE fav.image_id = i.id
               ) THEN 1 ELSE 0 END AS is_favorite,
               t.id AS thumb_id,
               t.status AS thumb_status,

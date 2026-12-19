@@ -414,6 +414,7 @@ export async function ensureImageFolderRecord(
   image: {
     id: string;
     name: string;
+    folderId?: string;
     folderName?: string;
     src?: string;
     absolutePath?: string;
@@ -427,13 +428,20 @@ export async function ensureImageFolderRecord(
   }
 ): Promise<string> {
   const folderName = image.folderName || 'General';
-  const defaultFolderId = `f-${folderName}`.replace(/[^a-zA-Z0-9-]/g, '_');
+  const requestedFolderId = image.folderId?.trim() || '';
+  const defaultFolderId = requestedFolderId || `f-${folderName}`.replace(/[^a-zA-Z0-9-]/g, '_');
 
-  const existingFolder = await db.get<{ id: string }>(
-    'SELECT id FROM folders WHERE id = ? OR LOWER(name) = ?',
-    defaultFolderId,
-    folderName.toLowerCase()
+  let existingFolder = await db.get<{ id: string }>(
+    'SELECT id FROM folders WHERE id = ?',
+    defaultFolderId
   );
+
+  if (!existingFolder && !requestedFolderId) {
+    existingFolder = await db.get<{ id: string }>(
+      'SELECT id FROM folders WHERE LOWER(name) = ?',
+      folderName.toLowerCase()
+    );
+  }
 
   let finalFolderId = defaultFolderId;
   if (!existingFolder) {
@@ -697,12 +705,7 @@ export async function saveFavorite(
       folderId || null
     );
   } else {
-    await db.run(
-      'DELETE FROM favorites WHERE image_id = ? OR image_name = ? OR (relative_path IS NOT NULL AND relative_path = ?)',
-      imageId,
-      imageName || imageId,
-      relativePath || null
-    );
+    await db.run('DELETE FROM favorites WHERE image_id = ?', imageId);
   }
 }
 
@@ -733,16 +736,21 @@ export async function getAllFavorites(
 }
 
 export async function cleanDatabase(customDb?: SqliteDb): Promise<void> {
-  const db = customDb || (await getDb());
-  await db.exec(`
-    DELETE FROM thumbnails;
-    DELETE FROM gallery_image;
-    DELETE FROM image_tags;
-    DELETE FROM favorites;
-    DELETE FROM images;
-    DELETE FROM tags;
-    DELETE FROM folders;
-    DELETE FROM galleries;
-  `);
-  await saveAllGalleries(DEFAULT_GALLERIES, db);
+  const nextLock = saveFoldersLock.then(async () => {
+    const db = customDb || (await getDb());
+    await runInTransaction(db, async () => {
+      await db.run('DELETE FROM thumbnails');
+      await db.run('DELETE FROM gallery_image');
+      await db.run('DELETE FROM image_tags');
+      await db.run('DELETE FROM favorites');
+      await db.run('DELETE FROM images');
+      await db.run('DELETE FROM tags');
+      await db.run('DELETE FROM folders');
+      await db.run('DELETE FROM galleries');
+    });
+    await saveAllGalleries(DEFAULT_GALLERIES, db);
+  });
+
+  saveFoldersLock = nextLock.catch(() => {});
+  return nextLock;
 }

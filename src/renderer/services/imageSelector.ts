@@ -5,6 +5,7 @@ import type {
   ImageTagRelation,
   SortOption,
 } from '../../shared/types/domain.js';
+import { normalizeSubfolderPath } from '../../shared/utils/pathUtils.js';
 
 export interface ImageFilterCriteria {
   allImages: ImageCardItem[];
@@ -69,18 +70,23 @@ export function selectFilteredImages(criteria: ImageFilterCriteria): ImageCardIt
       );
       return Boolean(inArray) || matchingImageIds.has(img.id);
     });
-  } else if (selectedFolderName) {
-    const normFolder = selectedFolderName.toLowerCase().trim();
-    const normSubfolder = selectedSubfolderName ? selectedSubfolderName.toLowerCase().trim() : null;
+  } else if (selectedFolderId || selectedFolderName) {
+    const normFolder = (selectedFolderName || '').toLowerCase().trim();
+    const normSubfolder = (normalizeSubfolderPath(selectedSubfolderName) || '').toLowerCase();
 
     result = allImages.filter((img) => {
       const folderMatch =
-        img.folderName.toLowerCase().trim() === normFolder || img.folderId === selectedFolderId;
+        selectedFolderId && img.folderId
+          ? img.folderId === selectedFolderId
+          : selectedFolderId && !img.folderId
+            ? img.folderName.toLowerCase().trim() === normFolder
+            : img.folderName.toLowerCase().trim() === normFolder;
       if (!folderMatch) return false;
+      const imgSub = (normalizeSubfolderPath(img.subfolderName) || '').toLowerCase();
       if (normSubfolder) {
-        return img.subfolderName?.toLowerCase().trim() === normSubfolder;
+        return imgSub === normSubfolder;
       }
-      return !img.subfolderName;
+      return imgSub === '';
     });
   } else {
     result = [...allImages];
@@ -139,17 +145,25 @@ export function selectFilteredImages(criteria: ImageFilterCriteria): ImageCardIt
   }
 
   return [...result].sort((a, b) => {
+    let primary = 0;
     switch (sortOption) {
       case 'name-desc':
-        return b.name.localeCompare(a.name);
+        primary = b.name.localeCompare(a.name, undefined, { sensitivity: 'base' });
+        break;
       case 'format':
-        return a.format.localeCompare(b.format);
+        primary =
+          a.format.localeCompare(b.format, undefined, { sensitivity: 'base' }) ||
+          a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+        break;
       case 'dimensions':
-        return a.dimensions.localeCompare(b.dimensions);
+        primary = a.dimensions.localeCompare(b.dimensions, undefined, { sensitivity: 'base' });
+        break;
       case 'name-asc':
       default:
-        return a.name.localeCompare(b.name);
+        primary = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+        break;
     }
+    return primary !== 0 ? primary : a.id.localeCompare(b.id);
   });
 }
 

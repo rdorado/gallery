@@ -7,6 +7,11 @@ import type {
   SubfolderItem,
   UploadFilePayload,
 } from '../../../src/shared/types/domain.js';
+import {
+  makeStableImageId,
+  makeStableSubfolderId,
+  normalizeSubfolderPath,
+} from '../../../src/shared/utils/pathUtils.js';
 
 export const SUPPORTED_IMAGE_EXTENSIONS = new Set([
   '.svg',
@@ -115,7 +120,9 @@ export function readQuickDimensions(filePath: string, ext: string): string {
 
 export function scanSubfoldersFromDisk(
   currentDir: string,
-  parentPathParts: string[]
+  parentPathParts: string[],
+  rootScopeId?: string,
+  relativeSubParts: string[] = []
 ): { subfolders: SubfolderItem[]; totalCount: number; directCount: number } {
   if (!fs.existsSync(currentDir)) {
     return { subfolders: [], totalCount: 0, directCount: 0 };
@@ -125,6 +132,7 @@ export function scanSubfoldersFromDisk(
   let directCount = 0;
   const subfolders: SubfolderItem[] = [];
   const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+  const effectiveScope = rootScopeId || parentPathParts[0] || '';
 
   for (const entry of entries) {
     if (entry.isFile()) {
@@ -136,13 +144,14 @@ export function scanSubfoldersFromDisk(
     } else if (entry.isDirectory()) {
       const childDir = path.join(currentDir, entry.name);
       const nextParts = [...parentPathParts, entry.name];
-      const childRes = scanSubfoldersFromDisk(childDir, nextParts);
+      const nextRelParts = [...relativeSubParts, entry.name];
+      const childRes = scanSubfoldersFromDisk(childDir, nextParts, effectiveScope, nextRelParts);
       totalCount += childRes.totalCount;
 
       subfolders.push({
-        id: `sf-${nextParts.join('-')}`.replace(/[^a-zA-Z0-9-]/g, '_'),
+        id: makeStableSubfolderId(effectiveScope, nextRelParts),
         name: entry.name,
-        path: `/local/${nextParts.join('/')}`,
+        path: normalizeSubfolderPath(nextRelParts.join('/')) || entry.name,
         itemCount: childRes.totalCount,
         expanded: true,
         subfolders: childRes.subfolders.length > 0 ? childRes.subfolders : undefined,
@@ -269,9 +278,11 @@ export function scanImagesFromDisk(
     const tf = targetFolder.toLowerCase().trim();
     filtered = filtered.filter((img) => img.folderName.toLowerCase().trim() === tf);
     if (targetSubfolder) {
-      const tsf = targetSubfolder.toLowerCase().trim();
+      const tsf = (normalizeSubfolderPath(targetSubfolder) || '').toLowerCase();
       filtered = filtered.filter(
-        (img) => img.subfolderName && img.subfolderName.toLowerCase().trim() === tsf
+        (img) =>
+          Boolean(img.subfolderName) &&
+          (normalizeSubfolderPath(img.subfolderName) || '').toLowerCase() === tsf
       );
     } else {
       filtered = filtered.filter((img) => !img.subfolderName);
@@ -388,12 +399,17 @@ export function saveUploadedImages(
 export function scanExternalDirectory(selectedRootPath: string): DirectoryImportResult {
   const resolvedRoot = path.resolve(selectedRootPath);
   const folderName = path.basename(resolvedRoot) || 'Imported Folder';
-  const subResult = scanSubfoldersFromDisk(resolvedRoot, [folderName]);
+  const subResult = scanSubfoldersFromDisk(resolvedRoot, [folderName], resolvedRoot);
   const images: ImageCardItem[] = [];
 
   function collectImages(currentDir: string, relativeParts: string[]): void {
     if (!fs.existsSync(currentDir)) return;
-    const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(currentDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
     for (const entry of entries) {
       const fullPath = path.join(currentDir, entry.name);
       if (entry.isDirectory()) {
@@ -402,15 +418,15 @@ export function scanExternalDirectory(selectedRootPath: string): DirectoryImport
         const ext = path.extname(entry.name).toLowerCase();
         if (!SUPPORTED_IMAGE_EXTENSIONS.has(ext)) continue;
 
-        const subfolderName = relativeParts.length > 0 ? relativeParts.join('/') : undefined;
+        const subfolderName =
+          relativeParts.length > 0
+            ? normalizeSubfolderPath(relativeParts.join('/')) || undefined
+            : undefined;
         const stat = fs.statSync(fullPath);
         const parsedDims = parseQuickDimensions(fullPath, ext);
         const relPath = [...relativeParts, entry.name].join('/');
         images.push({
-          id: `img-ext-${folderName}-${relativeParts.join('-')}-${entry.name}`.replace(
-            /[^a-zA-Z0-9-]/g,
-            '_'
-          ),
+          id: makeStableImageId('img-ext', resolvedRoot, relPath, entry.name),
           name: entry.name,
           folderName,
           subfolderName,

@@ -15,6 +15,7 @@ import {
   scanFoldersFromDisk,
   scanSubfoldersFromDisk,
 } from './fileScanner.js';
+import { areFoldersSameLocation, isVirtualFolderPath } from '../../../src/shared/utils/pathUtils.js';
 
 export interface ResolvedFolderRoot {
   folder: FolderItem;
@@ -31,11 +32,16 @@ export class FolderRegistryService {
   public resolveDiskPath(folder: FolderItem): ResolvedFolderRoot | null {
     const baseDir = getImagesBaseDir();
 
-    if (folder.path && !folder.path.startsWith('/local/') && !folder.path.startsWith('/library/')) {
+    if (folder.path && !isVirtualFolderPath(folder.path)) {
       const candidate = path.resolve(folder.path);
-      if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
-        return { folder, diskPath: candidate, isLocalMediaRoot: false };
+      try {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+          return { folder, diskPath: candidate, isLocalMediaRoot: false };
+        }
+      } catch {
+        // Temporarily inaccessible or permission-denied directory
       }
+      return null;
     }
 
     try {
@@ -79,9 +85,7 @@ export class FolderRegistryService {
   ): Promise<FolderItem[]> {
     const db = customDb || (await getDb());
     const current = await getAllFolders(db);
-    const existing = current.find(
-      (f) => f.id === folder.id || f.name.toLowerCase() === folder.name.toLowerCase()
-    );
+    const existing = current.find((f) => areFoldersSameLocation(f, folder));
     if (existing) {
       return current;
     }
@@ -118,9 +122,15 @@ export class FolderRegistryService {
 
     const resolved = this.resolveDiskPath(target);
     if (resolved) {
-      const subRes = scanSubfoldersFromDisk(resolved.diskPath, [target.name]);
-      target.subfolders = subRes.subfolders;
-      target.itemCount = subRes.totalCount;
+      try {
+        const scopeKey = resolved.isLocalMediaRoot ? target.id : resolved.diskPath;
+        const subRes = scanSubfoldersFromDisk(resolved.diskPath, [target.name], scopeKey);
+        target.subfolders = subRes.subfolders;
+        target.itemCount = subRes.totalCount;
+      } catch {
+        // Keep existing tree metadata if the directory is temporarily unreadable
+        return target;
+      }
     } else {
       const row = await db.get<{ cnt: number }>(
         'SELECT COUNT(*) as cnt FROM images WHERE folder_id = ?',
@@ -129,7 +139,12 @@ export class FolderRegistryService {
       target.itemCount = row?.cnt ?? target.itemCount;
     }
 
-    await saveAllFolders(folders, db);
+    await db.run(
+      'UPDATE folders SET item_count = ?, subfolders_json = ? WHERE id = ?',
+      target.itemCount ?? 0,
+      JSON.stringify(target.subfolders || []),
+      folderId
+    );
     return target;
   }
 

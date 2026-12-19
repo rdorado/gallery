@@ -1,5 +1,6 @@
 import { LitElement, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
 import type {
   ActiveViewType,
   FolderItem,
@@ -7,10 +8,17 @@ import type {
   ImageCardItem,
   SubfolderItem,
 } from '../../../shared/types/domain.js';
+import {
+  areFoldersSameLocation,
+  findSubfolderByRelativePath,
+  findSubfolderWithPath,
+  makeStableSubfolderId,
+  normalizeSubfolderPath,
+} from '../../../shared/utils/pathUtils.js';
 import { renderIcon } from '../../components/Icon/Icon.js';
 import { isElectronRuntime, platformBridge } from '../../services/bridge.js';
 import { galleryStore } from '../../stores/galleryStore.js';
-import { findSubfolderInTree, libraryStore } from '../../stores/libraryStore.js';
+import { libraryStore } from '../../stores/libraryStore.js';
 import { StoreController } from '../../stores/storeController.js';
 import { uiStore } from '../../stores/uiStore.js';
 import styles from './AppSidebar.module.css';
@@ -304,14 +312,16 @@ export class AppSidebar extends LitElement {
         if (!entry) continue;
 
         if (entry.kind === 'directory') {
+          const nextParts = [...subPathParts, entry.name];
           const childRes = await this.readDirectoryHandleRecursively(
             entry as FileSystemDirectoryHandle,
             rootFolderName,
-            [...subPathParts, entry.name]
+            nextParts
           );
           subfolders.push({
-            id: `sf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            id: makeStableSubfolderId(rootFolderName, nextParts),
             name: entry.name,
+            path: normalizeSubfolderPath(nextParts.join('/')) || entry.name,
             itemCount: childRes.directFileCount,
             expanded: true,
             subfolders: childRes.subfolders.length > 0 ? childRes.subfolders : undefined,
@@ -571,12 +581,14 @@ export class AppSidebar extends LitElement {
       }
     }
 
-    const buildItems = (map: Map<string, TempNode>): SubfolderItem[] =>
-      Array.from(map.values()).map((node, idx) => {
-        const childSubs = buildItems(node.children);
+    const buildItems = (map: Map<string, TempNode>, parentParts: string[] = []): SubfolderItem[] =>
+      Array.from(map.values()).map((node) => {
+        const nextParts = [...parentParts, node.name];
+        const childSubs = buildItems(node.children, nextParts);
         return {
-          id: `sf-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          id: makeStableSubfolderId(rootFolderName || 'Selected Folder', nextParts),
           name: node.name,
+          path: normalizeSubfolderPath(nextParts.join('/')) || node.name,
           itemCount: node.filesCount,
           expanded: true,
           subfolders: childSubs.length > 0 ? childSubs : undefined,
@@ -600,7 +612,12 @@ export class AppSidebar extends LitElement {
     const trimmed = name.trim();
     if (!trimmed) return null;
 
-    const existing = this.folders.find((f) => f.name.toLowerCase() === trimmed.toLowerCase());
+    const existing = this.folders.find((f) =>
+      areFoldersSameLocation(f, {
+        name: trimmed,
+        path: pathStr || `/library/${trimmed.toLowerCase().replace(/\s+/g, '-')}`,
+      })
+    );
     if (existing) {
       const updatedFolder: FolderItem = {
         ...existing,
@@ -646,28 +663,20 @@ export class AppSidebar extends LitElement {
     subfolders: SubfolderItem[],
     targetPath: string
   ): SubfolderItem | null {
-    const segs = targetPath.split('/').filter(Boolean);
-    let current = subfolders;
-    let found: SubfolderItem | null = null;
-    for (const seg of segs) {
-      const match = current.find((sf) => sf.name.toLowerCase() === seg.toLowerCase());
-      if (!match) return null;
-      found = match;
-      current = match.subfolders || [];
-    }
-    return found;
+    return findSubfolderByRelativePath(subfolders, targetPath);
   }
 
   private dispatchFolderSelectedWithImages(folderName: string, images: ImageCardItem[]) {
-    const selectedFolder = this.folders.find(
-      (f) => f.name.toLowerCase() === folderName.toLowerCase()
-    );
+    const selectedFolderId = libraryStore.getState().selectedFolderId;
+    const selectedFolder =
+      (selectedFolderId ? this.folders.find((f) => f.id === selectedFolderId) : undefined) ||
+      this.folders.find((f) => f.name.toLowerCase() === folderName.toLowerCase());
 
     const hasDirectImages = images.some((img) => !img.subfolderName);
     const firstSubImage = !hasDirectImages
       ? images.find((img) => Boolean(img.subfolderName))
       : undefined;
-    const targetSubfolderName = firstSubImage?.subfolderName ?? null;
+    const targetSubfolderName = normalizeSubfolderPath(firstSubImage?.subfolderName);
     const targetSubfolder =
       targetSubfolderName && selectedFolder?.subfolders
         ? this.findSubfolderByPath(selectedFolder.subfolders, targetSubfolderName)
@@ -698,8 +707,11 @@ export class AppSidebar extends LitElement {
     const selectedFolder = lib.folders.find((f) => f.id === lib.selectedFolderId);
     let subfolderName: string | null = null;
     if (selectedFolder && lib.selectedSubfolderId) {
-      const sub = findSubfolderInTree(selectedFolder.subfolders || [], lib.selectedSubfolderId);
-      if (sub) subfolderName = sub.name;
+      const found = findSubfolderWithPath(
+        selectedFolder.subfolders || [],
+        lib.selectedSubfolderId
+      );
+      if (found) subfolderName = found.relativePath;
     }
 
     const event = new CustomEvent('folder-selected', {
@@ -858,7 +870,7 @@ export class AppSidebar extends LitElement {
   private selectSubfolder(folderId: string, subfolderId: string, e?: Event) {
     e?.stopPropagation();
     const parent = this.folders.find((f) => f.id === folderId);
-    const sub = parent ? findSubfolderInTree(parent.subfolders || [], subfolderId) : null;
+    const found = parent ? findSubfolderWithPath(parent.subfolders || [], subfolderId) : null;
 
     galleryStore.getState().selectGallery(null);
     libraryStore.getState().setSelection({
@@ -866,7 +878,7 @@ export class AppSidebar extends LitElement {
       folderId,
       subfolderId,
       folderName: parent?.name ?? null,
-      subfolderName: sub?.name ?? null,
+      subfolderName: found?.relativePath ?? null,
     });
     this.dispatchSelectionEvent();
   }
@@ -901,68 +913,73 @@ export class AppSidebar extends LitElement {
 
     return html`
       <div class="${styles.subfolderBranch}">
-        ${subfolders.map((subfolder) => {
-          const hasChildren = Boolean(subfolder.subfolders && subfolder.subfolders.length > 0);
-          const isExpanded = subfolder.expanded !== false;
-          const isSelected =
-            lib.selectedFolderId === folderId &&
-            lib.selectedSubfolderId === subfolder.id &&
-            lib.activeView === 'folder';
+        ${repeat(
+          subfolders,
+          (subfolder) => subfolder.id,
+          (subfolder) => {
+            const hasChildren = Boolean(subfolder.subfolders && subfolder.subfolders.length > 0);
+            const isExpanded = subfolder.expanded !== false;
+            const isSelected =
+              lib.selectedFolderId === folderId &&
+              lib.selectedSubfolderId === subfolder.id &&
+              lib.activeView === 'folder';
 
-          return html`
-            <div>
-              <div
-                id="subfolder-item-${subfolder.id}"
-                class="subfolder-row ${styles.row} ${styles.subfolderRow} ${isSelected
-                  ? `is-selected ${styles.rowSelected}`
-                  : ''}"
-                @click=${(e: Event) => this.selectSubfolder(folderId, subfolder.id, e)}
-                @contextmenu=${(e: MouseEvent) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  this.contextMenu = {
-                    x: e.clientX,
-                    y: e.clientY,
-                    folderId,
-                    subfolderId: subfolder.id,
-                    name: subfolder.name,
-                  };
-                }}
-              >
-                <div class="${styles.rowLeft}">
-                  ${hasChildren
-                    ? html`
-                        <button
-                          id="toggle-expand-sub-${subfolder.id}"
-                          class="${styles.caretBtn} ${isExpanded ? styles.caretExpanded : ''}"
-                          title="${isExpanded ? 'Collapse' : 'Expand'}"
-                          @click=${(e: Event) => {
-                            e.stopPropagation();
-                            libraryStore.getState().toggleSubfolderExpand(subfolder.id);
-                          }}
-                        >
-                          ${renderIcon('chevron-right', '', 11)}
-                        </button>
-                      `
-                    : html`<span class="${styles.caretSpacer}" aria-hidden="true"></span>`}
-                  <span class="${styles.folderIcon}">
-                    ${renderIcon(isExpanded && hasChildren ? 'folder-open' : 'folder', '', 13)}
-                  </span>
-                  <span class="${styles.truncateText}">${subfolder.name}</span>
-                </div>
+            return html`
+              <div>
+                <div
+                  id="subfolder-item-${subfolder.id}"
+                  data-subfolder-id="${subfolder.id}"
+                  class="subfolder-row ${styles.row} ${styles.subfolderRow} ${isSelected
+                    ? `is-selected ${styles.rowSelected}`
+                    : ''}"
+                  @click=${(e: Event) => this.selectSubfolder(folderId, subfolder.id, e)}
+                  @contextmenu=${(e: MouseEvent) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    this.contextMenu = {
+                      x: e.clientX,
+                      y: e.clientY,
+                      folderId,
+                      subfolderId: subfolder.id,
+                      name: subfolder.name,
+                    };
+                  }}
+                >
+                  <div class="${styles.rowLeft}">
+                    ${hasChildren
+                      ? html`
+                          <button
+                            id="toggle-expand-sub-${subfolder.id}"
+                            class="${styles.caretBtn} ${isExpanded ? styles.caretExpanded : ''}"
+                            title="${isExpanded ? 'Collapse' : 'Expand'}"
+                            @click=${(e: Event) => {
+                              e.stopPropagation();
+                              libraryStore.getState().toggleSubfolderExpand(subfolder.id);
+                            }}
+                          >
+                            ${renderIcon('chevron-right', '', 11)}
+                          </button>
+                        `
+                      : html`<span class="${styles.caretSpacer}" aria-hidden="true"></span>`}
+                    <span class="${styles.folderIcon}">
+                      ${renderIcon(isExpanded && hasChildren ? 'folder-open' : 'folder', '', 13)}
+                    </span>
+                    <span class="${styles.truncateText}">${subfolder.name}</span>
+                  </div>
 
-                <div class="${styles.rowRight}">
-                  ${subfolder.itemCount !== undefined
-                    ? html`<span class="${styles.countMono}">${subfolder.itemCount}</span>`
-                    : nothing}
+                  <div class="${styles.rowRight}">
+                    ${subfolder.itemCount !== undefined
+                      ? html`<span class="${styles.countMono}">${subfolder.itemCount}</span>`
+                      : nothing}
+                  </div>
                 </div>
+                ${hasChildren && isExpanded
+                  ? this.renderSubfolderTree(folderId, subfolder.subfolders!)
+                  : nothing}
               </div>
-              ${hasChildren && isExpanded
-                ? this.renderSubfolderTree(folderId, subfolder.subfolders!)
-                : nothing}
-            </div>
-          `;
-        })}
+            `;
+          }
+        )}
       </div>
     `;
   }
@@ -1101,77 +1118,82 @@ export class AppSidebar extends LitElement {
                 ? html`<div class="${styles.emptyHint}">
                     No folders added. Click '+' to add one.
                   </div>`
-                  : lib.folders.map((folder) => {
-                    const hasSubfolders = Boolean(folder.subfolders && folder.subfolders.length > 0);
-                    const isSelected =
-                      lib.selectedFolderId === folder.id &&
-                      lib.selectedSubfolderId === null &&
-                      lib.activeView === 'folder';
+                : repeat(
+                    lib.folders,
+                    (folder) => folder.id,
+                    (folder) => {
+                      const hasSubfolders = Boolean(folder.subfolders && folder.subfolders.length > 0);
+                      const isSelected =
+                        lib.selectedFolderId === folder.id &&
+                        lib.selectedSubfolderId === null &&
+                        lib.activeView === 'folder';
 
-                    return html`
-                      <div>
-                        <div
-                          id="folder-item-${folder.id}"
-                          class="folder-row ${styles.row} ${isSelected
-                            ? `is-selected ${styles.rowSelected}`
-                            : ''}"
-                          @click=${() => this.selectFolder(folder.id)}
-                          @contextmenu=${(e: MouseEvent) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            this.contextMenu = {
-                              x: e.clientX,
-                              y: e.clientY,
-                              folderId: folder.id,
-                              name: folder.name,
-                            };
-                          }}
-                        >
-                          <div class="${styles.rowLeft}">
-                            ${hasSubfolders
-                              ? html`
-                                  <button
-                                    id="toggle-expand-${folder.id}"
-                                    class="${styles.caretBtn} ${folder.expanded ? styles.caretExpanded : ''}"
-                                    title="${folder.expanded ? 'Collapse Folder' : 'Expand Folder'}"
-                                    @click=${(e: Event) => {
-                                      e.stopPropagation();
-                                      libraryStore.getState().toggleFolderExpand(folder.id);
-                                    }}
-                                  >
-                                    ${renderIcon('chevron-right', '', 12)}
-                                  </button>
-                                `
-                              : html`<span class="${styles.caretSpacer}" aria-hidden="true"></span>`}
-                            <span class="${styles.folderIcon}">
-                              ${renderIcon(hasSubfolders && folder.expanded ? 'folder-open' : 'folder', '', 14)}
-                            </span>
-                            <span class="${styles.truncateText}" title="${folder.path || folder.name}">
-                              ${folder.name}
-                            </span>
-                          </div>
+                      return html`
+                        <div>
+                          <div
+                            id="folder-item-${folder.id}"
+                            data-folder-id="${folder.id}"
+                            class="folder-row ${styles.row} ${isSelected
+                              ? `is-selected ${styles.rowSelected}`
+                              : ''}"
+                            @click=${() => this.selectFolder(folder.id)}
+                            @contextmenu=${(e: MouseEvent) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              this.contextMenu = {
+                                x: e.clientX,
+                                y: e.clientY,
+                                folderId: folder.id,
+                                name: folder.name,
+                              };
+                            }}
+                          >
+                            <div class="${styles.rowLeft}">
+                              ${hasSubfolders
+                                ? html`
+                                    <button
+                                      id="toggle-expand-${folder.id}"
+                                      class="${styles.caretBtn} ${folder.expanded ? styles.caretExpanded : ''}"
+                                      title="${folder.expanded ? 'Collapse Folder' : 'Expand Folder'}"
+                                      @click=${(e: Event) => {
+                                        e.stopPropagation();
+                                        libraryStore.getState().toggleFolderExpand(folder.id);
+                                      }}
+                                    >
+                                      ${renderIcon('chevron-right', '', 12)}
+                                    </button>
+                                  `
+                                : html`<span class="${styles.caretSpacer}" aria-hidden="true"></span>`}
+                              <span class="${styles.folderIcon}">
+                                ${renderIcon(hasSubfolders && folder.expanded ? 'folder-open' : 'folder', '', 14)}
+                              </span>
+                              <span class="${styles.truncateText}" title="${folder.path || folder.name}">
+                                ${folder.name}
+                              </span>
+                            </div>
 
-                          <div class="${styles.rowRight}">
-                            <span class="${styles.countMono}">${folder.itemCount}</span>
-                            <div class="${styles.rowHoverActions}">
-                              <button
-                                id="delete-folder-${folder.id}"
-                                class="delete-folder-btn ${styles.rowActionBtn} ${styles.rowDeleteBtn}"
-                                title="Remove Folder"
-                                @click=${(e: Event) => this.deleteFolder(folder.id, e)}
-                              >
-                                ${renderIcon('trash', '', 13)}
-                              </button>
+                            <div class="${styles.rowRight}">
+                              <span class="${styles.countMono}">${folder.itemCount}</span>
+                              <div class="${styles.rowHoverActions}">
+                                <button
+                                  id="delete-folder-${folder.id}"
+                                  class="delete-folder-btn ${styles.rowActionBtn} ${styles.rowDeleteBtn}"
+                                  title="Remove Folder"
+                                  @click=${(e: Event) => this.deleteFolder(folder.id, e)}
+                                >
+                                  ${renderIcon('trash', '', 13)}
+                                </button>
+                              </div>
                             </div>
                           </div>
-                        </div>
 
-                        ${folder.expanded && folder.subfolders && folder.subfolders.length > 0
-                          ? this.renderSubfolderTree(folder.id, folder.subfolders)
-                          : nothing}
-                      </div>
-                    `;
-                  })}
+                          ${folder.expanded && folder.subfolders && folder.subfolders.length > 0
+                            ? this.renderSubfolderTree(folder.id, folder.subfolders)
+                            : nothing}
+                        </div>
+                      `;
+                    }
+                  )}
             </div>
           </div>
 

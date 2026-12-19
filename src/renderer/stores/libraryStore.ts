@@ -8,6 +8,11 @@ import type {
   SyncEventPayload,
 } from '../../shared/types/domain.js';
 import { platformBridge } from '../services/bridge.js';
+import {
+  areFoldersSameLocation,
+  findSubfolderWithPath,
+  normalizeSubfolderPath,
+} from '../../shared/utils/pathUtils.js';
 
 export interface SidebarNotification {
   message: string;
@@ -57,7 +62,12 @@ export interface LibraryState {
   clearNotification: () => void;
   loadFolders: () => Promise<void>;
   loadImages: (folder?: string | null, subfolder?: string | null) => Promise<void>;
-  loadImagesPage: (query: PaginatedImagesQuery, reset?: boolean) => Promise<void>;
+  loadImagesPage: (
+    query: PaginatedImagesQuery,
+    reset?: boolean,
+    expectedEpoch?: number
+  ) => Promise<{ nextOffset: number; hasMore: boolean; applied: boolean } | null>;
+  clearImagesForNavigation: () => void;
   applySyncEvent: (event: SyncEventPayload) => void;
   applyThumbnailBatchUpdates: (
     updates: Array<{
@@ -99,20 +109,25 @@ function toggleSubfolderInTree(list: SubfolderItem[], targetId: string): Subfold
 
 function updateSubfolderCountsRecursively(
   subfolders: SubfolderItem[],
-  folderImages: ImageCardItem[]
+  folderImages: ImageCardItem[],
+  parentParts: string[] = []
 ): SubfolderItem[] {
   return subfolders.map((sf) => {
-    const sfNameLower = sf.name.toLowerCase().trim();
+    const nextParts = [...parentParts, sf.name];
+    const relPathLower = (normalizeSubfolderPath(nextParts.join('/')) || sf.name).toLowerCase();
     const sfImages = folderImages.filter((img) => {
-      const imgSub = (img.subfolderName || '').toLowerCase().trim();
-      return imgSub === sfNameLower || img.subfolderId === sf.id;
+      if (img.subfolderId && sf.id) {
+        return img.subfolderId === sf.id;
+      }
+      const imgSub = (normalizeSubfolderPath(img.subfolderName) || '').toLowerCase();
+      return imgSub === relPathLower;
     });
 
     return {
       ...sf,
       itemCount: sfImages.length,
       subfolders: sf.subfolders?.length
-        ? updateSubfolderCountsRecursively(sf.subfolders, folderImages)
+        ? updateSubfolderCountsRecursively(sf.subfolders, folderImages, nextParts)
         : undefined,
     };
   });
@@ -204,6 +219,9 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
     const normName = folderName.toLowerCase().trim();
     set((state) => {
       const kept = state.allImages.filter((img) => {
+        if (folderId && img.folderId) {
+          return img.folderId !== folderId;
+        }
         const matchName = img.folderName?.toLowerCase().trim() === normName;
         const matchId = Boolean(folderId && img.folderId === folderId);
         return !matchName && !matchId;
@@ -218,13 +236,24 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
     });
   },
 
+  clearImagesForNavigation: () => {
+    ++latestQuerySeq;
+    set({
+      allImages: [],
+      totalCount: 0,
+      totalSizeBytes: 0,
+      hasMore: false,
+      isLoadingPage: false,
+    });
+  },
+
   setSelection: ({ activeView, folderId = null, subfolderId = null, folderName = null, subfolderName = null }) =>
     set((state) => ({
       activeView,
       selectedFolderId: folderId,
       selectedSubfolderId: subfolderId,
       selectedFolderName: folderName,
-      selectedSubfolderName: subfolderName,
+      selectedSubfolderName: normalizeSubfolderPath(subfolderName),
       navigationEpoch: state.navigationEpoch + 1,
     })),
 
@@ -245,9 +274,7 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
 
   addFolder: (folder, persist = true) => {
     set((state) => {
-      const existing = state.folders.find(
-        (f) => f.id === folder.id || f.name.toLowerCase() === folder.name.toLowerCase()
-      );
+      const existing = state.folders.find((f) => areFoldersSameLocation(f, folder));
       if (existing) {
         const updatedExisting: FolderItem = {
           ...existing,
@@ -289,9 +316,7 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
 
   upsertFolder: (folder, select = false) => {
     set((state) => {
-      const existing = state.folders.find(
-        (f) => f.id === folder.id || f.name.toLowerCase() === folder.name.toLowerCase()
-      );
+      const existing = state.folders.find((f) => areFoldersSameLocation(f, folder));
       const nextFolders = existing
         ? state.folders.map((f) => (f.id === existing.id ? { ...f, ...folder } : f))
         : [...state.folders, folder];
@@ -344,8 +369,11 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
       folders: state.folders.map((folder) => {
         const folderNameLower = folder.name.toLowerCase().trim();
         const folderImages = images.filter((img) => {
+          if (img.folderId) {
+            return img.folderId === folder.id;
+          }
           const imgFolder = (img.folderName || '').toLowerCase().trim();
-          return imgFolder === folderNameLower || img.folderId === folder.id;
+          return imgFolder === folderNameLower;
         });
 
         return {
@@ -460,14 +488,21 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
     }
   },
 
-  loadImagesPage: async (query, reset = false) => {
-    if (get().isLoadingPage && !reset) return;
+  loadImagesPage: async (query, reset = false, expectedEpoch?: number) => {
+    if (get().isLoadingPage && !reset) return null;
     const seq = ++latestQuerySeq;
+    const startEpoch = expectedEpoch ?? get().navigationEpoch;
     set({ isLoadingPage: true });
     try {
       const res = await platformBridge.queryImages(query);
-      if (seq !== latestQuerySeq) return;
+      if (seq !== latestQuerySeq || get().navigationEpoch !== startEpoch) {
+        if (seq === latestQuerySeq) {
+          set({ isLoadingPage: false });
+        }
+        return { nextOffset: 0, hasMore: false, applied: false };
+      }
       if (res && Array.isArray(res.items)) {
+        const nextOffset = (res.offset ?? query.offset ?? 0) + res.items.length;
         set((state) => {
           const nextImages = reset
             ? res.items
@@ -482,7 +517,7 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
             isLoadingPage: false,
           };
         });
-        return;
+        return { nextOffset, hasMore: Boolean(res.hasMore), applied: true };
       }
     } catch {
       // Offline / unit-test fallback
@@ -490,6 +525,7 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
     if (seq === latestQuerySeq) {
       set({ isLoadingPage: false });
     }
+    return null;
   },
 
   applyThumbnailBatchUpdates: (updates) => {
@@ -555,6 +591,21 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
     if (event.type === 'file-added' && event.image) {
       set((state) => {
         if (state.allImages.some((i) => i.id === event.image!.id)) {
+          return state;
+        }
+        // Only insert into the visible grid list when the added file belongs to the active view
+        if (state.activeView === 'folder') {
+          const sameFolder =
+            state.selectedFolderId && event.image!.folderId
+              ? state.selectedFolderId === event.image!.folderId
+              : state.selectedFolderName?.toLowerCase().trim() ===
+                event.image!.folderName?.toLowerCase().trim();
+          const selectedSub = (normalizeSubfolderPath(state.selectedSubfolderName) || '').toLowerCase();
+          const imgSub = (normalizeSubfolderPath(event.image!.subfolderName) || '').toLowerCase();
+          if (!sameFolder || selectedSub !== imgSub) {
+            return state;
+          }
+        } else if (state.activeView === 'favorites' && !event.image!.isFavorite) {
           return state;
         }
         return {
@@ -663,4 +714,4 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
   resetLibrary: () => set(initialLibraryData),
 }));
 
-export { findSubfolderInTree };
+export { findSubfolderInTree, findSubfolderWithPath };

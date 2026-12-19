@@ -29,6 +29,35 @@ interface WatcherContext {
   watcher: FSWatcher;
   pendingEvents: QueuedFsEvent[];
   flushTimer: ReturnType<typeof setTimeout> | null;
+  flushChain: Promise<void>;
+  stopped: boolean;
+}
+
+interface WalkResult {
+  images: ImageCardItem[];
+  hadReadError: boolean;
+  rootUnreadable: boolean;
+  unreadableDirs: string[];
+}
+
+function isPathEffectivelyMissing(filePath: string): boolean {
+  try {
+    fs.statSync(filePath);
+    return false;
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    return code === 'ENOENT' || code === 'ENOTDIR';
+  }
+}
+
+function isPathUnderDir(candidatePath: string, dirPath: string): boolean {
+  const isWindows = process.platform === 'win32';
+  const normCandidate = isWindows
+    ? path.resolve(candidatePath).toLowerCase()
+    : path.resolve(candidatePath);
+  const normDir = isWindows ? path.resolve(dirPath).toLowerCase() : path.resolve(dirPath);
+  const prefix = normDir.endsWith(path.sep) ? normDir : normDir + path.sep;
+  return normCandidate === normDir || normCandidate.startsWith(prefix);
 }
 
 function walkImagesInDirectory(
@@ -36,15 +65,38 @@ function walkImagesInDirectory(
   folderId: string,
   folderName: string,
   isLocalMediaRoot: boolean
-): ImageCardItem[] {
-  const results: ImageCardItem[] = [];
+): WalkResult {
+  const images: ImageCardItem[] = [];
+  const unreadableDirs: string[] = [];
+  let hadReadError = false;
+  let rootUnreadable = false;
+
+  try {
+    const rootStat = fs.statSync(rootDir);
+    if (!rootStat.isDirectory()) {
+      return { images, hadReadError: true, rootUnreadable: true, unreadableDirs: [rootDir] };
+    }
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return { images, hadReadError: false, rootUnreadable: false, unreadableDirs };
+    }
+    return { images, hadReadError: true, rootUnreadable: true, unreadableDirs: [rootDir] };
+  }
 
   function walk(dir: string): void {
-    if (!fs.existsSync(dir)) return;
     let entries: fs.Dirent[] = [];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        hadReadError = true;
+        unreadableDirs.push(path.resolve(dir));
+        if (path.resolve(dir) === path.resolve(rootDir)) {
+          rootUnreadable = true;
+        }
+      }
       return;
     }
 
@@ -64,13 +116,13 @@ function walkImagesInDirectory(
           rootDir,
           isLocalMediaRoot
         );
-        if (built) results.push(built);
+        if (built) images.push(built);
       }
     }
   }
 
   walk(rootDir);
-  return results;
+  return { images, hadReadError, rootUnreadable, unreadableDirs };
 }
 
 export class FileSystemSyncService {
@@ -134,15 +186,19 @@ export class FileSystemSyncService {
       watcher,
       pendingEvents: [],
       flushTimer: null,
+      flushChain: Promise.resolve(),
+      stopped: false,
     };
 
     const scheduleFlush = () => {
+      if (ctx.stopped) return;
       if (ctx.flushTimer) {
         clearTimeout(ctx.flushTimer);
       }
       ctx.flushTimer = setTimeout(() => {
         ctx.flushTimer = null;
-        void this.flushBatch(ctx);
+        if (ctx.stopped) return;
+        void this.enqueueFlush(ctx);
       }, this.debounceMs);
     };
 
@@ -189,6 +245,8 @@ export class FileSystemSyncService {
   public stopWatchingFolder(folderId: string): void {
     const ctx = this.watchers.get(folderId);
     if (!ctx) return;
+    ctx.stopped = true;
+    ctx.pendingEvents.length = 0;
     if (ctx.flushTimer) {
       clearTimeout(ctx.flushTimer);
       ctx.flushTimer = null;
@@ -202,8 +260,16 @@ export class FileSystemSyncService {
     this.watchers.clear();
     await Promise.all(
       entries.map(async (ctx) => {
-        if (ctx.flushTimer) clearTimeout(ctx.flushTimer);
-        await ctx.watcher.close();
+        ctx.stopped = true;
+        ctx.pendingEvents.length = 0;
+        if (ctx.flushTimer) {
+          clearTimeout(ctx.flushTimer);
+          ctx.flushTimer = null;
+        }
+        await Promise.all([
+          ctx.watcher.close(),
+          ctx.flushChain.catch(() => {}),
+        ]);
       })
     );
   }
@@ -215,11 +281,17 @@ export class FileSystemSyncService {
       clearTimeout(ctx.flushTimer);
       ctx.flushTimer = null;
     }
-    await this.flushBatch(ctx);
+    await this.enqueueFlush(ctx);
+  }
+
+  private enqueueFlush(ctx: WatcherContext): Promise<void> {
+    const next = ctx.flushChain.then(() => this.flushBatch(ctx));
+    ctx.flushChain = next.catch(() => {});
+    return next;
   }
 
   private async flushBatch(ctx: WatcherContext): Promise<void> {
-    if (ctx.pendingEvents.length === 0) return;
+    if (ctx.stopped || ctx.pendingEvents.length === 0) return;
 
     const batch = ctx.pendingEvents.splice(0, ctx.pendingEvents.length);
     const db = this.customDb || (await getDb());
@@ -254,7 +326,7 @@ export class FileSystemSyncService {
     // Track unmatched unlinks to pair with matching added files as renames within this batch
     const unlinkedRowByPath = new Map<string, ImageCardItem>();
     for (const removedPath of unlinks.values()) {
-      if (fs.existsSync(removedPath)) continue;
+      if (!isPathEffectivelyMissing(removedPath)) continue;
       const existing = await imageIndexService.getImageByPath(removedPath, db);
       if (existing) {
         unlinkedRowByPath.set(removedPath, existing);
@@ -357,9 +429,9 @@ export class FileSystemSyncService {
       });
     }
 
-    // Process remaining deletions
+    // Process remaining deletions (only when truly ENOENT, never on transient permission errors)
     for (const removedPath of unlinks.values()) {
-      if (fs.existsSync(removedPath)) continue;
+      if (!isPathEffectivelyMissing(removedPath)) continue;
       const deletedId = await imageIndexService.deleteImageByPath(removedPath, db);
       if (deletedId) {
         thumbnailTaskQueue.markImageDeleted(deletedId);
@@ -375,10 +447,14 @@ export class FileSystemSyncService {
 
     // Process deleted subdirectories & purge any missing indexed rows beneath them
     for (const removedDir of unlinkDirs) {
+      if (!isPathEffectivelyMissing(removedDir)) continue;
       const existingRows = await imageIndexService.getIndexedRowsForFolder(ctx.folderId, db);
-      const prefix = removedDir + path.sep;
       for (const row of existingRows) {
-        if (row.absolute_path?.startsWith(prefix) && !fs.existsSync(row.absolute_path)) {
+        if (
+          row.absolute_path &&
+          isPathUnderDir(row.absolute_path, removedDir) &&
+          isPathEffectivelyMissing(row.absolute_path)
+        ) {
           thumbnailTaskQueue.markImageDeleted(row.id);
           await thumbnailCacheService.removeImageCacheEntries(row.id, db);
           await imageIndexService.deleteImageById(row.id, db);
@@ -405,7 +481,9 @@ export class FileSystemSyncService {
       });
     }
 
+    if (ctx.stopped) return;
     await folderRegistryService.refreshFolderTreeCounts(ctx.folderId, db);
+    if (ctx.stopped) return;
     const allFolders = await folderRegistryService.getRegisteredFolders(db);
     this.emit({
       type: 'folder-counts-updated',
@@ -429,13 +507,30 @@ export class FileSystemSyncService {
 
     await imageIndexService.ensureFolderRow(folder, db);
 
-    const diskImages = walkImagesInDirectory(diskPath, folder.id, folder.name, isLocalMediaRoot);
+    const walkResult = walkImagesInDirectory(diskPath, folder.id, folder.name, isLocalMediaRoot);
+    const diskImages = walkResult.images;
     const dbRows = await imageIndexService.getIndexedRowsForFolder(folder.id, db);
 
+    if (walkResult.rootUnreadable) {
+      const summary: ReconciliationSummary = {
+        folderId: folder.id,
+        added: 0,
+        modified: 0,
+        deleted: 0,
+        renamed: 0,
+        durationMs: Date.now() - start,
+      };
+      return summary;
+    }
+
     const dbByAbsPath = new Map<string, IndexedImageRow>();
+    const isWindows = process.platform === 'win32';
     for (const row of dbRows) {
       if (row.absolute_path) {
-        dbByAbsPath.set(path.resolve(row.absolute_path), row);
+        const key = isWindows
+          ? path.resolve(row.absolute_path).toLowerCase()
+          : path.resolve(row.absolute_path);
+        dbByAbsPath.set(key, row);
       }
     }
 
@@ -447,7 +542,8 @@ export class FileSystemSyncService {
     const seenDbIds = new Set<string>();
 
     for (const diskImg of diskImages) {
-      const absKey = path.resolve(diskImg.absolutePath!);
+      const rawAbs = path.resolve(diskImg.absolutePath!);
+      const absKey = isWindows ? rawAbs.toLowerCase() : rawAbs;
       const existing = dbByAbsPath.get(absKey);
       if (existing) {
         seenDbIds.add(existing.id);
@@ -466,9 +562,17 @@ export class FileSystemSyncService {
 
     for (const row of dbRows) {
       if (!seenDbIds.has(row.id)) {
-        if (row.absolute_path && fs.existsSync(row.absolute_path)) {
-          // Exists outside scanned path — skip removing unless missing
-        } else {
+        if (!row.absolute_path) {
+          continue;
+        }
+        // Protect rows inside any temporarily unreadable directory from false deletion
+        const underUnreadable = walkResult.unreadableDirs.some((uDir) =>
+          isPathUnderDir(row.absolute_path!, uDir)
+        );
+        if (underUnreadable) {
+          continue;
+        }
+        if (isPathEffectivelyMissing(row.absolute_path)) {
           unmatchedDb.push(row);
         }
       }
@@ -527,7 +631,9 @@ export class FileSystemSyncService {
       await imageIndexService.deleteImageById(delRow.id, db);
     }
 
-    await folderRegistryService.refreshFolderTreeCounts(folder.id, db);
+    if (!walkResult.hadReadError) {
+      await folderRegistryService.refreshFolderTreeCounts(folder.id, db);
+    }
 
     const summary: ReconciliationSummary = {
       folderId: folder.id,

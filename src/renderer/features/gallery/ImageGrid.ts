@@ -1,5 +1,6 @@
 import { LitElement, html, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
 import type {
   ImageCardItem,
   PaginatedImagesQuery,
@@ -15,6 +16,7 @@ import {
   resolveThumbnailSrc,
 } from '../../services/bridge.js';
 import { selectFilteredImages } from '../../services/imageSelector.js';
+import { normalizeSubfolderPath } from '../../../shared/utils/pathUtils.js';
 import { galleryStore } from '../../stores/galleryStore.js';
 import { inspectorStore } from '../../stores/inspectorStore.js';
 import { libraryStore } from '../../stores/libraryStore.js';
@@ -50,6 +52,7 @@ export class ImageGrid extends LitElement {
   private pendingReconcileAttempts = 0;
   private lastRequestedThumbKey = '';
   private lastQuerySignature = '';
+  private nextOffset = 0;
   private manualOverride = false;
   private clientObjectUrlFolders = new Set<string>();
   private failedThumbnailIds = new Set<string>();
@@ -205,12 +208,28 @@ export class ImageGrid extends LitElement {
           this.scrollContainer.scrollTop = 0;
         }
         this.viewportScrollTop = 0;
+        this.nextOffset = 0;
         if (!this.isClientBlobFolderActive()) {
           void this.fetchQueryPage(true);
         }
       }, 90);
     } else if (!this.lastQuerySignature) {
       this.lastQuerySignature = filterSig;
+    }
+
+    // If a resize or small page left the scroll container unscrollable while more server pages exist, fetch next page
+    const lib = libraryStore.getState();
+    if (
+      this.scrollContainer &&
+      this.viewportHeight > 0 &&
+      lib.hasMore &&
+      !lib.isLoadingPage &&
+      !this.manualOverride &&
+      !this.isClientBlobFolderActive() &&
+      this.scrollContainer.scrollHeight > 0 &&
+      this.scrollContainer.scrollHeight <= this.scrollContainer.clientHeight + 200
+    ) {
+      void this.fetchQueryPage(false);
     }
   }
 
@@ -294,8 +313,15 @@ export class ImageGrid extends LitElement {
   private async fetchQueryPage(reset: boolean): Promise<void> {
     if (this.manualOverride || this.isClientBlobFolderActive()) return;
     const lib = libraryStore.getState();
-    const offset = reset ? 0 : lib.allImages.length;
-    await lib.loadImagesPage(this.buildPaginatedQuery(offset), reset);
+    const epoch = lib.navigationEpoch;
+    const offset = reset ? 0 : this.nextOffset;
+    if (reset) {
+      this.nextOffset = 0;
+    }
+    const result = await lib.loadImagesPage(this.buildPaginatedQuery(offset), reset, epoch);
+    if (result?.applied && libraryStore.getState().navigationEpoch === epoch) {
+      this.nextOffset = result.nextOffset;
+    }
   }
 
   private handleFolderSelected = (
@@ -322,15 +348,20 @@ export class ImageGrid extends LitElement {
       clearTimeout(this.pendingReconcileTimer);
       this.pendingReconcileTimer = null;
     }
+    if (this.thumbScheduleTimer) {
+      clearTimeout(this.thumbScheduleTimer);
+      this.thumbScheduleTimer = null;
+    }
     this.pendingReconcileAttempts = 0;
     this.lastRequestedThumbKey = '';
+    this.nextOffset = 0;
 
     libraryStore.getState().setSelection({
       activeView,
       folderId: detail.folderId ?? null,
       subfolderId: detail.subfolderId ?? null,
       folderName: detail.folderName ?? null,
-      subfolderName: detail.subfolderName ?? null,
+      subfolderName: normalizeSubfolderPath(detail.subfolderName),
     });
 
     if (activeView === 'gallery') {
@@ -353,6 +384,8 @@ export class ImageGrid extends LitElement {
         this.clientObjectUrlFolders.add(detail.folderName.toLowerCase().trim());
       }
       libraryStore.getState().mergeImages(detail.images);
+    } else if (!this.manualOverride) {
+      libraryStore.getState().clearImagesForNavigation();
     }
 
     if (this.scrollContainer) {
@@ -402,7 +435,10 @@ export class ImageGrid extends LitElement {
     const lib = libraryStore.getState();
     const isViewingSynced =
       lib.activeView === 'all' ||
-      (lib.activeView === 'folder' && lib.selectedFolderName?.toLowerCase().trim() === norm);
+      (lib.activeView === 'folder' &&
+        (e.detail?.folderId && lib.selectedFolderId
+          ? lib.selectedFolderId === e.detail.folderId
+          : lib.selectedFolderName?.toLowerCase().trim() === norm));
     if (isViewingSynced && !this.manualOverride) {
       void this.fetchQueryPage(true);
     }
@@ -504,17 +540,21 @@ export class ImageGrid extends LitElement {
     }
 
     const colCount = this.getEffectiveGridColumns(configuredCols);
-    const usableWidth = Math.max(280, this.containerWidth - 32 - (colCount - 1) * GRID_GAP_PX);
+    const effectiveWidth =
+      this.containerWidth > 0 ? this.containerWidth : this.scrollContainer?.clientWidth || 960;
+    const usableWidth = Math.max(280, effectiveWidth - 32 - (colCount - 1) * GRID_GAP_PX);
     const cardWidth = usableWidth / colCount;
     const stageHeight = (cardWidth * 9) / 16;
     const rowHeight = Math.max(110, Math.round(stageHeight + GRID_GAP_PX));
 
     const totalRows = Math.ceil(totalItems / colCount);
+    const maxScrollTop = Math.max(0, totalRows * rowHeight - this.viewportHeight);
+    const clampedScrollTop = Math.max(0, Math.min(this.viewportScrollTop, maxScrollTop));
     const overscanRows = Math.max(2, Math.ceil((this.viewportHeight * 2) / rowHeight));
-    const startRow = Math.max(0, Math.floor(this.viewportScrollTop / rowHeight) - overscanRows);
+    const startRow = Math.max(0, Math.floor(clampedScrollTop / rowHeight) - overscanRows);
     const endRow = Math.min(
       totalRows,
-      Math.ceil((this.viewportScrollTop + this.viewportHeight) / rowHeight) + overscanRows
+      Math.ceil((clampedScrollTop + this.viewportHeight) / rowHeight) + overscanRows
     );
     const preloadEndRow = Math.min(totalRows, endRow + overscanRows);
 
@@ -678,10 +718,10 @@ export class ImageGrid extends LitElement {
 
     if (this.thumbScheduleTimer) clearTimeout(this.thumbScheduleTimer);
     this.thumbScheduleTimer = setTimeout(async () => {
-      if (!this.isConnected) return;
+      if (!this.isConnected || libraryStore.getState().navigationEpoch !== epoch) return;
       try {
         const res = await platformBridge.requestThumbnails(requests, epoch);
-        if (!this.isConnected) return;
+        if (!this.isConnected || libraryStore.getState().navigationEpoch !== epoch) return;
         if (res?.results?.length) {
           for (const item of res.results) {
             if (item.status === 'Failed') {
@@ -691,6 +731,7 @@ export class ImageGrid extends LitElement {
           libraryStore.getState().applyThumbnailBatchUpdates(res.results);
         }
       } catch {
+        if (!this.isConnected || libraryStore.getState().navigationEpoch !== epoch) return;
         for (const r of requests) {
           this.failedThumbnailIds.add(r.imageId);
         }
@@ -710,6 +751,7 @@ export class ImageGrid extends LitElement {
     if (hasReadyThumb) {
       return html`
         <img
+          data-image-id="${img.id}"
           src="${resolveThumbnailSrc(img.thumbnailUrl, img.thumbnailKey)}"
           alt="${img.name}"
           class="${imgClass}"
@@ -717,6 +759,7 @@ export class ImageGrid extends LitElement {
           loading="lazy"
           @error=${(e: Event) => {
             const target = e.currentTarget as HTMLImageElement;
+            if (target.dataset.imageId !== img.id) return;
             this.failedThumbnailIds.add(img.id);
             const fallback = resolveImageSrc(img.src);
             if (fallback && target.src !== fallback && !target.dataset.fallbackApplied) {
@@ -741,6 +784,7 @@ export class ImageGrid extends LitElement {
     if (canShowDirectSource) {
       return html`
         <img
+          data-image-id="${img.id}"
           src="${resolveImageSrc(img.src)}"
           alt="${img.name}"
           class="${imgClass}"
@@ -955,38 +999,43 @@ export class ImageGrid extends LitElement {
           style="height: ${win.topSpacerPx}px"
         ></div>
         <div class="${styles.gridContainer}" data-columns="${gridColumns}">
-          ${slice.map((img) => {
-            const isSelected = selectedId === img.id;
-            return html`
-              <div
-                id="image-card-${img.id}"
-                data-image-card="true"
-                data-selected="${isSelected}"
-                class="${styles.card} ${isSelected ? `is-selected ${styles.cardSelected}` : ''}"
-                @click=${() => this.selectCard(img)}
-                @dblclick=${() => this.openCardFullPage(img)}
-              >
-                <div class="${styles.thumbStage}">
-                  ${this.renderCardMedia(img, styles.thumbImg)}
-                  ${isSelected
-                    ? html`<div class="${styles.selectedCheck}">${renderIcon('check', '', 13)}</div>`
-                    : nothing}
-                  <div class="${styles.starWrap}">
-                    <button
-                      id="star-btn-${img.id}"
-                      class="${styles.starBtn} ${img.isFavorite ? styles.starBtnActive : ''}"
-                      title="${img.isFavorite ? 'Remove Favorite' : 'Mark as Favorite'}"
-                      @click=${(e: Event) => this.handleToggleFavorite(img.id, e)}
-                      @dblclick=${(e: Event) => e.stopPropagation()}
-                    >
-                      ${renderIcon('star', '', 14)}
-                    </button>
+          ${repeat(
+            slice,
+            (img) => img.id,
+            (img) => {
+              const isSelected = selectedId === img.id;
+              return html`
+                <div
+                  id="image-card-${img.id}"
+                  data-image-card="true"
+                  data-image-id="${img.id}"
+                  data-selected="${isSelected}"
+                  class="${styles.card} ${isSelected ? `is-selected ${styles.cardSelected}` : ''}"
+                  @click=${() => this.selectCard(img)}
+                  @dblclick=${() => this.openCardFullPage(img)}
+                >
+                  <div class="${styles.thumbStage}">
+                    ${this.renderCardMedia(img, styles.thumbImg)}
+                    ${isSelected
+                      ? html`<div class="${styles.selectedCheck}">${renderIcon('check', '', 13)}</div>`
+                      : nothing}
+                    <div class="${styles.starWrap}">
+                      <button
+                        id="star-btn-${img.id}"
+                        class="${styles.starBtn} ${img.isFavorite ? styles.starBtnActive : ''}"
+                        title="${img.isFavorite ? 'Remove Favorite' : 'Mark as Favorite'}"
+                        @click=${(e: Event) => this.handleToggleFavorite(img.id, e)}
+                        @dblclick=${(e: Event) => e.stopPropagation()}
+                      >
+                        ${renderIcon('star', '', 14)}
+                      </button>
+                    </div>
+                    ${this.renderCardOverlayInfo(img)}
                   </div>
-                  ${this.renderCardOverlayInfo(img)}
                 </div>
-              </div>
-            `;
-          })}
+              `;
+            }
+          )}
         </div>
         <div
           class="${styles.virtualSpacer}"
@@ -1027,42 +1076,47 @@ export class ImageGrid extends LitElement {
 
     return html`
       <div class="${styles.masonryContainer}" data-columns="${gridColumns}">
-        ${slice.map((img) => {
-          const isSelected = selectedId === img.id;
-          const aspectStyle =
-            img.width && img.height ? `aspect-ratio: ${img.width} / ${img.height};` : '';
-          return html`
-            <div
-              id="image-card-${img.id}"
-              data-image-card="true"
-              data-selected="${isSelected}"
-              class="${styles.card} ${styles.masonryCard} ${isSelected
-                ? `is-selected ${styles.cardSelected}`
-                : ''}"
-              @click=${() => this.selectCard(img)}
-              @dblclick=${() => this.openCardFullPage(img)}
-            >
-              <div class="${styles.thumbStage}" style="${aspectStyle}">
-                ${this.renderCardMedia(img, styles.masonryImg)}
-                ${isSelected
-                  ? html`<div class="${styles.selectedCheck}">${renderIcon('check', '', 13)}</div>`
-                  : nothing}
-                <div class="${styles.starWrap}">
-                  <button
-                    id="star-btn-${img.id}"
-                    class="${styles.starBtn} ${img.isFavorite ? styles.starBtnActive : ''}"
-                    title="${img.isFavorite ? 'Remove Favorite' : 'Mark as Favorite'}"
-                    @click=${(e: Event) => this.handleToggleFavorite(img.id, e)}
-                    @dblclick=${(e: Event) => e.stopPropagation()}
-                  >
-                    ${renderIcon('star', '', 14)}
-                  </button>
+        ${repeat(
+          slice,
+          (img) => img.id,
+          (img) => {
+            const isSelected = selectedId === img.id;
+            const aspectStyle =
+              img.width && img.height ? `aspect-ratio: ${img.width} / ${img.height};` : '';
+            return html`
+              <div
+                id="image-card-${img.id}"
+                data-image-card="true"
+                data-image-id="${img.id}"
+                data-selected="${isSelected}"
+                class="${styles.card} ${styles.masonryCard} ${isSelected
+                  ? `is-selected ${styles.cardSelected}`
+                  : ''}"
+                @click=${() => this.selectCard(img)}
+                @dblclick=${() => this.openCardFullPage(img)}
+              >
+                <div class="${styles.thumbStage}" style="${aspectStyle}">
+                  ${this.renderCardMedia(img, styles.masonryImg)}
+                  ${isSelected
+                    ? html`<div class="${styles.selectedCheck}">${renderIcon('check', '', 13)}</div>`
+                    : nothing}
+                  <div class="${styles.starWrap}">
+                    <button
+                      id="star-btn-${img.id}"
+                      class="${styles.starBtn} ${img.isFavorite ? styles.starBtnActive : ''}"
+                      title="${img.isFavorite ? 'Remove Favorite' : 'Mark as Favorite'}"
+                      @click=${(e: Event) => this.handleToggleFavorite(img.id, e)}
+                      @dblclick=${(e: Event) => e.stopPropagation()}
+                    >
+                      ${renderIcon('star', '', 14)}
+                    </button>
+                  </div>
+                  ${this.renderCardOverlayInfo(img)}
                 </div>
-                ${this.renderCardOverlayInfo(img)}
               </div>
-            </div>
-          `;
-        })}
+            `;
+          }
+        )}
       </div>
     `;
   }
@@ -1087,44 +1141,49 @@ export class ImageGrid extends LitElement {
           aria-hidden="true"
           style="height: ${win.topSpacerPx}px"
         ></div>
-        ${slice.map((img) => {
-          const isSelected = selectedId === img.id;
-          return html`
-            <div
-              id="image-card-${img.id}"
-              data-image-card="true"
-              data-selected="${isSelected}"
-              class="${styles.listRow} ${isSelected ? `is-selected ${styles.listRowSelected}` : ''}"
-              @click=${() => this.selectCard(img)}
-              @dblclick=${() => this.openCardFullPage(img)}
-            >
-              <div class="${styles.listNameCell}">
-                <div class="${styles.listThumb}">
-                  ${this.renderCardMedia(img, styles.listThumbImg)}
+        ${repeat(
+          slice,
+          (img) => img.id,
+          (img) => {
+            const isSelected = selectedId === img.id;
+            return html`
+              <div
+                id="image-card-${img.id}"
+                data-image-card="true"
+                data-image-id="${img.id}"
+                data-selected="${isSelected}"
+                class="${styles.listRow} ${isSelected ? `is-selected ${styles.listRowSelected}` : ''}"
+                @click=${() => this.selectCard(img)}
+                @dblclick=${() => this.openCardFullPage(img)}
+              >
+                <div class="${styles.listNameCell}">
+                  <div class="${styles.listThumb}">
+                    ${this.renderCardMedia(img, styles.listThumbImg)}
+                  </div>
+                  <div class="${styles.cardTitle}">${img.name}</div>
                 </div>
-                <div class="${styles.cardTitle}">${img.name}</div>
+                <div>
+                  <span class="${styles.listFolderPill}">
+                    ${img.subfolderName || img.folderName || 'Root'}
+                  </span>
+                </div>
+                <div class="${styles.countMono}">${img.dimensions}</div>
+                <div><span class="${styles.formatBadge}">${img.format}</span></div>
+                <div class="${styles.listAlignRight}">
+                  <button
+                    id="star-btn-${img.id}"
+                    class="${styles.starBtn} ${img.isFavorite ? styles.starBtnActive : ''}"
+                    title="${img.isFavorite ? 'Remove Favorite' : 'Mark as Favorite'}"
+                    @click=${(e: Event) => this.handleToggleFavorite(img.id, e)}
+                    @dblclick=${(e: Event) => e.stopPropagation()}
+                  >
+                    ${renderIcon('star', '', 15)}
+                  </button>
+                </div>
               </div>
-              <div>
-                <span class="${styles.listFolderPill}">
-                  ${img.subfolderName || img.folderName || 'Root'}
-                </span>
-              </div>
-              <div class="${styles.countMono}">${img.dimensions}</div>
-              <div><span class="${styles.formatBadge}">${img.format}</span></div>
-              <div class="${styles.listAlignRight}">
-                <button
-                  id="star-btn-${img.id}"
-                  class="${styles.starBtn} ${img.isFavorite ? styles.starBtnActive : ''}"
-                  title="${img.isFavorite ? 'Remove Favorite' : 'Mark as Favorite'}"
-                  @click=${(e: Event) => this.handleToggleFavorite(img.id, e)}
-                  @dblclick=${(e: Event) => e.stopPropagation()}
-                >
-                  ${renderIcon('star', '', 15)}
-                </button>
-              </div>
-            </div>
-          `;
-        })}
+            `;
+          }
+        )}
         <div
           class="${styles.virtualSpacer}"
           aria-hidden="true"

@@ -82,6 +82,16 @@ const MIGRATIONS: MigrationStep[] = [
       );
     },
   },
+  {
+    version: 3,
+    name: '003_add_folder_path_and_deterministic_indexes',
+    up: async (db) => {
+      await db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_folders_path ON folders (path);
+        CREATE INDEX IF NOT EXISTS idx_images_folder_name_nocase ON images (folder_id, name COLLATE NOCASE, id);
+      `);
+    },
+  },
 ];
 
 const migratedDbs = new WeakSet<SqliteDb>();

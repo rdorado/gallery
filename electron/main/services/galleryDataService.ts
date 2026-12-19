@@ -16,6 +16,10 @@ import { imageIndexService } from './imageIndexService.js';
 import { thumbnailCacheService } from './thumbnailCacheService.js';
 import { thumbnailService } from './thumbnailService.js';
 import { thumbnailTaskQueue } from './thumbnailTaskQueue.js';
+import {
+  areFoldersSameLocation,
+  shortStableHash,
+} from '../../../src/shared/utils/pathUtils.js';
 
 export class GalleryDataService {
   private initialized = false;
@@ -126,17 +130,11 @@ export class GalleryDataService {
   ): Promise<DirectoryImportResult> {
     const db = customDb || (await getDb());
     const existingFolders = await folderRegistryService.getRegisteredFolders(db);
-    const isWindows = process.platform === 'win32';
-    const existing = existingFolders.find((f) => {
-      const pathMatch =
-        Boolean(f.path && imported.rootPath) &&
-        (isWindows
-          ? f.path!.toLowerCase() === imported.rootPath.toLowerCase()
-          : f.path === imported.rootPath);
-      return pathMatch || f.name.toLowerCase() === imported.folderName.toLowerCase();
-    });
+    const existing = existingFolders.find((f) =>
+      areFoldersSameLocation(f, { name: imported.folderName, path: imported.rootPath })
+    );
 
-    const folderId = existing?.id || `f-${Date.now()}`;
+    const folderId = existing?.id || `f-${shortStableHash(imported.rootPath)}-${Date.now()}`;
     const folderItem: FolderItem = existing
       ? {
           ...existing,
