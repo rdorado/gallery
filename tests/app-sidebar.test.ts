@@ -194,6 +194,23 @@ describe('AppSidebar Component', () => {
     expect(element.textContent).toContain('Pets');
   });
 
+  it('should omit the expand folder control when a folder has no subfolders', async () => {
+    element.folders = [
+      { id: 'f-empty', name: 'FlatFolder', itemCount: 3, expanded: false, subfolders: [] },
+      {
+        id: 'f-nested',
+        name: 'NestedFolder',
+        itemCount: 2,
+        expanded: false,
+        subfolders: [{ id: 'sf-n1', name: 'Child', itemCount: 1 }],
+      },
+    ];
+    await element.updateComplete;
+
+    expect(element.querySelector('#toggle-expand-f-empty')).toBeNull();
+    expect(element.querySelector('#toggle-expand-f-nested')).not.toBeNull();
+  });
+
   it('should allow removing an already added folder', async () => {
     element.folders = [
       { id: 'f-1', name: 'Abstract', itemCount: 2, expanded: true, subfolders: [] },
@@ -271,14 +288,29 @@ describe('AppSidebar Component', () => {
     expect(removeBtn).toBeNull();
   });
 
-  it('should place Quick Views section at the bottom', () => {
+  it('should order Explorer sections as Quick Views first, Folders second, and Galleries third', () => {
     const sections = Array.from(element.querySelectorAll('aside > div:nth-child(2) > div'));
     expect(sections.length).toBeGreaterThanOrEqual(3);
 
-    const lastSection = sections[sections.length - 1];
-    expect(lastSection.textContent).toContain('Quick Views');
-    expect(lastSection.textContent).toContain('All Images');
-    expect(lastSection.textContent).toContain('Starred Favorites');
+    expect(sections[0].textContent).toContain('Quick Views');
+    expect(sections[0].textContent).toContain('All Images');
+    expect(sections[0].textContent).toContain('Starred Favorites');
+    expect(sections[1].textContent).toContain('Folders');
+    expect(sections[2].textContent).toContain('Galleries');
+  });
+
+  it('should allow resizing the Explorer sidebar via drag handle', async () => {
+    const handle = element.querySelector('#sidebar-resize-handle') as HTMLElement;
+    expect(handle).not.toBeNull();
+
+    handle.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 256, bubbles: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 336, bubbles: true }));
+    window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    await element.updateComplete;
+
+    expect(uiStore.getState().sidebarWidth).toBe(336);
+    const aside = element.querySelector('#explorer-sidebar') as HTMLElement;
+    expect(aside.style.width).toBe('336px');
   });
 
   describe('Folder Persistence Integration in AppSidebar', () => {

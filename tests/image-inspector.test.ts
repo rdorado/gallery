@@ -82,19 +82,19 @@ describe('ImageInspector component', () => {
     }
   });
 
-  it('renders initial closed state and empty inspector panel when toggled open', async () => {
+  it('renders initial docked collapsed state and expands Details panel when toggled open', async () => {
     const panelInitial = element.querySelector('#inspector-panel');
-    expect(panelInitial?.classList.contains('is-hidden')).toBe(true);
+    expect(panelInitial?.classList.contains('is-collapsed')).toBe(true);
 
     window.dispatchEvent(new CustomEvent('toggle-inspector'));
     await flushInspector(element);
 
     const text = element.textContent;
-    expect(text).toContain('Image Inspection');
+    expect(text).toContain('Details');
     expect(text).toContain('No Image Selected');
   });
 
-  it('updates all inspector fields when an image-selected event is received', async () => {
+  it('updates Details fields when image-selected fires and omits bottom image name, rotate, and full-page buttons', async () => {
     const mockImage: ImageCardItem = {
       id: 'test-img-1',
       name: 'mountain_sunset.png',
@@ -118,8 +118,11 @@ describe('ImageInspector component', () => {
     expect(imgPreview).not.toBeNull();
     expect(imgPreview.src).toContain('mountain_sunset.png');
 
-    const nameEl = element.querySelector('#inspector-image-name');
-    expect(nameEl?.textContent).toBe('mountain_sunset.png');
+    expect(element.querySelector('#inspector-image-name')).toBeNull();
+    expect(element.querySelector('#rotate-btn')).toBeNull();
+    expect(element.querySelector('#fit-toggle-btn')).toBeNull();
+    expect(element.querySelector('#inspector-full-page-btn')).toBeNull();
+    expect(element.querySelector('#full-page-btn')).not.toBeNull();
 
     const tagsEl = element.querySelector('#inspector-tags');
     expect(tagsEl?.textContent).toContain('#landscapes');
@@ -165,9 +168,20 @@ describe('ImageInspector component', () => {
     window.removeEventListener('toggle-favorite', favHandler);
   });
 
-  it('closes inspector panel when close button is clicked', async () => {
+  it('docks and collapses Details panel when toggle button is clicked and supports resizing', async () => {
     window.dispatchEvent(new CustomEvent('toggle-inspector'));
     await flushInspector(element);
+
+    const resizeHandle = element.querySelector('#inspector-resize-handle') as HTMLElement;
+    expect(resizeHandle).not.toBeNull();
+    resizeHandle.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 600, bubbles: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 520, bubbles: true }));
+    window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    await flushInspector(element);
+
+    expect(uiStore.getState().inspectorWidth).toBe(400);
+    const expandedPanel = element.querySelector('#inspector-panel') as HTMLElement;
+    expect(expandedPanel.style.width).toBe('400px');
 
     const closeBtn = element.querySelector('#close-inspector-btn') as HTMLButtonElement;
     expect(closeBtn).not.toBeNull();
@@ -176,10 +190,10 @@ describe('ImageInspector component', () => {
     await flushInspector(element);
 
     const panel = element.querySelector('#inspector-panel');
-    expect(panel?.classList.contains('is-hidden')).toBe(true);
+    expect(panel?.classList.contains('is-collapsed')).toBe(true);
   });
 
-  it('opens full-page view modal when full-page button is clicked and closes when close button or escape is pressed', async () => {
+  it('opens full-page view modal and closes when close button or escape is pressed', async () => {
     const mockImage: ImageCardItem = {
       id: 'test-full-page',
       name: 'cosmic_nebula.jpg',
@@ -195,7 +209,6 @@ describe('ImageInspector component', () => {
         detail: { image: mockImage },
       })
     );
-
     await flushInspector(element);
 
     expect(element.querySelector('#full-page-modal')).toBeNull();
@@ -203,7 +216,6 @@ describe('ImageInspector component', () => {
     const fullPageBtn = element.querySelector('#full-page-btn') as HTMLButtonElement;
     expect(fullPageBtn).not.toBeNull();
     fullPageBtn.click();
-
     await flushInspector(element);
 
     const modal = element.querySelector('#full-page-modal');
@@ -223,7 +235,7 @@ describe('ImageInspector component', () => {
     await flushInspector(element);
     expect(element.querySelector('#full-page-modal')).toBeNull();
 
-    fullPageBtn.click();
+    inspectorStore.getState().openFullPage();
     await flushInspector(element);
     expect(element.querySelector('#full-page-modal')).not.toBeNull();
 
@@ -232,7 +244,7 @@ describe('ImageInspector component', () => {
     expect(element.querySelector('#full-page-modal')).toBeNull();
   });
 
-  it('supports next/previous image navigation and rotate/flip controls in full window view', async () => {
+  it('supports next/previous image navigation and rotate/flip/pan controls in full window view', async () => {
     const mockImages: ImageCardItem[] = [
       { id: 'img-1', name: 'image1.jpg', folderName: 'Nature', src: '/img1.jpg', dimensions: '1920x1080', format: 'JPG' },
       { id: 'img-2', name: 'image2.jpg', folderName: 'Nature', src: '/img2.jpg', dimensions: '1920x1080', format: 'JPG' },
@@ -240,10 +252,7 @@ describe('ImageInspector component', () => {
 
     window.dispatchEvent(new CustomEvent('images-updated', { detail: { images: mockImages } }));
     window.dispatchEvent(new CustomEvent('image-selected', { detail: { image: mockImages[0] } }));
-    await flushInspector(element);
-
-    const fullPageBtn = element.querySelector('#full-page-btn') as HTMLButtonElement;
-    fullPageBtn.click();
+    inspectorStore.getState().openFullPage();
     await flushInspector(element);
 
     expect(element.querySelector('#full-page-image-name')?.textContent?.trim()).toBe('image1.jpg');
@@ -276,9 +285,21 @@ describe('ImageInspector component', () => {
     await flushInspector(element);
 
     expect(fullImg.style.transform).toContain('scaleX(-1)');
+
+    const actualSizeBtn = element.querySelector('#full-actual-size-btn') as HTMLButtonElement;
+    expect(actualSizeBtn).not.toBeNull();
+    actualSizeBtn.click();
+    await flushInspector(element);
+
+    fullImg.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 200, clientY: 200, bubbles: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 265, clientY: 160, bubbles: true }));
+    window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    await flushInspector(element);
+
+    expect(fullImg.style.transform).toContain('translate3d(65px, -40px, 0)');
   });
 
-  it('supports preview card overlay toolbar controls (rotate, fit toggle)', async () => {
+  it('places favorite and full-page controls inside the preview picture and omits fit toggle', async () => {
     const mockImage: ImageCardItem = {
       id: 'img-overlay',
       name: 'overlay_test.jpg',
@@ -293,19 +314,23 @@ describe('ImageInspector component', () => {
 
     const previewImg = element.querySelector('#inspector-image-preview') as HTMLImageElement;
     expect(previewImg).not.toBeNull();
+    expect(element.querySelector('#fit-toggle-btn')).toBeNull();
 
-    const rotateBtn = element.querySelector('#rotate-btn') as HTMLButtonElement;
-    expect(rotateBtn).not.toBeNull();
-    rotateBtn.click();
-    await flushInspector(element);
-    expect(previewImg.style.transform).toContain('rotate(90deg)');
+    const previewContainer = previewImg.parentElement;
+    const favBtn = element.querySelector('#inspector-favorite-btn') as HTMLButtonElement;
+    const fullPageBtn = element.querySelector('#full-page-btn') as HTMLButtonElement;
+    expect(favBtn).not.toBeNull();
+    expect(fullPageBtn).not.toBeNull();
+    expect(previewContainer?.contains(favBtn)).toBe(true);
+    expect(previewContainer?.contains(fullPageBtn)).toBe(true);
 
-    const fitBtn = element.querySelector('#fit-toggle-btn') as HTMLButtonElement;
-    expect(fitBtn).not.toBeNull();
-    expect(previewImg.classList.contains('object-cover')).toBe(false);
-    fitBtn.click();
+    favBtn.click();
     await flushInspector(element);
-    expect(previewImg.classList.contains('object-cover')).toBe(true);
+    expect(element.querySelector('#full-page-modal')).toBeNull();
+
+    fullPageBtn.click();
+    await flushInspector(element);
+    expect(element.querySelector('#full-page-modal')).not.toBeNull();
   });
 
   it('supports floating stage next/prev navigation, vertical flip, zoom, and keyboard shortcuts in full window view', async () => {
@@ -316,10 +341,7 @@ describe('ImageInspector component', () => {
 
     window.dispatchEvent(new CustomEvent('images-updated', { detail: { images: mockImages } }));
     window.dispatchEvent(new CustomEvent('image-selected', { detail: { image: mockImages[0] } }));
-    await flushInspector(element);
-
-    const fullPageBtn = element.querySelector('#full-page-btn') as HTMLButtonElement;
-    fullPageBtn.click();
+    inspectorStore.getState().openFullPage();
     await flushInspector(element);
 
     const stageNextBtn = element.querySelector('#stage-next-btn') as HTMLButtonElement;

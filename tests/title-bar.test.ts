@@ -184,4 +184,43 @@ describe('TitleBar Component', () => {
 
     expect(fetchMock).toHaveBeenCalledWith('/api/window/close', { method: 'POST' });
   });
+
+  it('should open SettingsModal from settings button with all grid overlay toggles disabled by default', async () => {
+    await import('../src/renderer/features/settings/SettingsModal.js');
+    element = document.createElement('title-bar') as TitleBar;
+    const modalEl = document.createElement('settings-modal') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+    document.body.appendChild(modalEl);
+    await element.updateComplete;
+    await modalEl.updateComplete;
+
+    expect(modalEl.querySelector('#settings-modal')).toBeNull();
+
+    const settingsBtn = element.querySelector('#settings-btn') as HTMLButtonElement;
+    expect(settingsBtn).not.toBeNull();
+    settingsBtn.click();
+    await modalEl.updateComplete;
+
+    expect(modalEl.querySelector('#settings-modal')).not.toBeNull();
+    const sizeCheckbox = modalEl.querySelector('#setting-overlay-size') as HTMLInputElement;
+    const nameCheckbox = modalEl.querySelector('#setting-overlay-name') as HTMLInputElement;
+    const folderCheckbox = modalEl.querySelector('#setting-overlay-folder') as HTMLInputElement;
+    const tagsCheckbox = modalEl.querySelector('#setting-overlay-tags') as HTMLInputElement;
+
+    expect(sizeCheckbox.checked).toBe(false);
+    expect(nameCheckbox.checked).toBe(false);
+    expect(folderCheckbox.checked).toBe(false);
+    expect(tagsCheckbox.checked).toBe(false);
+
+    nameCheckbox.checked = true;
+    nameCheckbox.dispatchEvent(new Event('change'));
+    expect(uiStore.getState().gridOverlaySettings.name).toBe(true);
+
+    const closeSettingsBtn = modalEl.querySelector('#close-settings-btn') as HTMLButtonElement;
+    closeSettingsBtn.click();
+    await modalEl.updateComplete;
+    expect(modalEl.querySelector('#settings-modal')).toBeNull();
+  });
 });

@@ -69,6 +69,9 @@ describe('ImageGrid Component', () => {
     expect(titleEl).not.toBeNull();
     expect(titleEl?.textContent?.trim()).toBe('All Images');
 
+    const countEl = element.querySelector('#current-item-count');
+    expect(countEl?.textContent?.trim()).toBe('Showing 0 items');
+
     const cards = element.querySelectorAll('[data-image-card]');
     expect(cards.length).toBe(0);
   });
@@ -91,7 +94,9 @@ describe('ImageGrid Component', () => {
 
     const cards = element.querySelectorAll('[data-image-card]');
     expect(cards.length).toBe(1);
-    expect(element.textContent).toContain('abstract_direct.svg');
+    expect(cards[0].id).toBe('image-card-img-0');
+    expect(cards[0].querySelector('img')?.getAttribute('alt')).toBe('abstract_direct.svg');
+    expect(cards[0].textContent?.trim()).toBe('');
   });
 
   it('should update content when selecting a subfolder on the explorer', async () => {
@@ -114,7 +119,7 @@ describe('ImageGrid Component', () => {
 
     const cards = element.querySelectorAll('[data-image-card]');
     expect(cards.length).toBe(1);
-    expect(element.textContent).toContain('neon_cyber_city.svg');
+    expect(cards[0].id).toBe('image-card-img-1');
   });
 
   it('should update content when adding a new empty folder without generating pictures', async () => {
@@ -179,8 +184,7 @@ describe('ImageGrid Component', () => {
     await element.updateComplete;
 
     const cards = element.querySelectorAll('[data-image-card]');
-    const firstCardText = cards[0]?.textContent || '';
-    expect(firstCardText).toContain('sakura_blossom.svg');
+    expect(cards[0]?.id).toBe('image-card-img-12');
   });
 
   it('should filter images when activeView is gallery', async () => {
@@ -222,8 +226,7 @@ describe('ImageGrid Component', () => {
 
     const cards = element.querySelectorAll('[data-image-card]');
     expect(cards.length).toBe(1);
-    expect(element.textContent).toContain('cyberpunk_city.jpg');
-    expect(element.textContent).not.toContain('forest_trees.jpg');
+    expect(cards[0].id).toBe('image-card-img-c1');
   });
 
   it('should filter images when tag-filter-changed event is fired', async () => {
@@ -260,8 +263,7 @@ describe('ImageGrid Component', () => {
 
     const cards = element.querySelectorAll('[data-image-card]');
     expect(cards.length).toBe(1);
-    expect(element.textContent).toContain('neon_city.jpg');
-    expect(element.textContent).not.toContain('mountain_landscape.jpg');
+    expect(cards[0].id).toBe('image-card-img-t1');
 
     window.dispatchEvent(
       new CustomEvent('tag-filter-changed', {
@@ -390,5 +392,46 @@ describe('ImageGrid Component', () => {
     } finally {
       querySpy.mockRestore();
     }
+  });
+
+  it('should open Full Page View when double-clicking a picture card', async () => {
+    element.allImages = [...MOCK_TEST_IMAGES];
+    await element.updateComplete;
+
+    const card = element.querySelector('#image-card-img-1') as HTMLElement;
+    expect(card).not.toBeNull();
+
+    card.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await element.updateComplete;
+
+    expect(inspectorStore.getState().isFullPageOpen).toBe(true);
+    expect(inspectorStore.getState().selectedImage?.id).toBe('img-1');
+  });
+
+  it('should display enabled overlay info items on top of grid images and hide them by default', async () => {
+    element.allImages = [
+      {
+        ...MOCK_TEST_IMAGES[1],
+        size: '1.8 MB',
+        tags: ['neon', '3d'],
+      },
+    ];
+    await element.updateComplete;
+
+    expect(element.querySelector('[data-card-overlay]')).toBeNull();
+
+    uiStore.getState().setGridOverlaySetting('name', true);
+    uiStore.getState().setGridOverlaySetting('size', true);
+    uiStore.getState().setGridOverlaySetting('folder', true);
+    uiStore.getState().setGridOverlaySetting('tags', true);
+    await element.updateComplete;
+
+    const overlay = element.querySelector('#image-card-img-1 [data-card-overlay]') as HTMLElement;
+    expect(overlay).not.toBeNull();
+    expect(overlay.textContent).toContain('neon_cyber_city.svg');
+    expect(overlay.textContent).toContain('1.8 MB');
+    expect(overlay.textContent).toContain('Abstract / 3D Renders');
+    expect(overlay.textContent).toContain('#neon');
+    expect(overlay.textContent).toContain('#3d');
   });
 });

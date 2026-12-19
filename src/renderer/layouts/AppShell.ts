@@ -5,6 +5,7 @@ import '../features/navigation/TopNavigation.js';
 import '../features/explorer/AppSidebar.js';
 import '../features/gallery/ImageGrid.js';
 import '../features/inspector/ImageInspector.js';
+import '../features/settings/SettingsModal.js';
 import '../features/status-bar/AppFooter.js';
 import styles from './AppShell.module.css';
 
@@ -25,6 +26,7 @@ export class AppLayout extends LitElement {
           <image-inspector></image-inspector>
         </div>
         <app-footer></app-footer>
+        <settings-modal></settings-modal>
       </div>
     `;
   }

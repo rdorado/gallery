@@ -7,6 +7,7 @@ import { galleryStore } from '../../stores/galleryStore.js';
 import { inspectorStore } from '../../stores/inspectorStore.js';
 import { libraryStore } from '../../stores/libraryStore.js';
 import { StoreController } from '../../stores/storeController.js';
+import { uiStore } from '../../stores/uiStore.js';
 import './LightboxModal.js';
 import styles from './ImageInspector.module.css';
 
@@ -14,6 +15,14 @@ import styles from './ImageInspector.module.css';
 export class ImageInspector extends LitElement {
   @state() private gallerySearchQuery = '';
   @state() private tagInputQuery = '';
+  @state() private isResizing = false;
+
+  private resizeStartX = 0;
+  private resizeStartWidth = 320;
+
+  private uiState = new StoreController(this, uiStore, (s) => ({
+    inspectorWidth: s.inspectorWidth,
+  }));
 
   private inspectorState = new StoreController(this, inspectorStore, (s) => ({
     selectedImage: s.selectedImage,
@@ -56,6 +65,35 @@ export class ImageInspector extends LitElement {
     window.removeEventListener('gallery-created', this.handleGalleryCreated as EventListener);
     window.removeEventListener('gallery-updated', this.handleGalleryUpdated as EventListener);
     window.removeEventListener('gallery-deleted', this.handleGalleryDeleted as EventListener);
+    this.stopResizing();
+  }
+
+  private handleResizeStart = (e: MouseEvent) => {
+    if (e.button !== 0 || !this.inspectorState.value.isVisible) return;
+    e.preventDefault();
+    this.isResizing = true;
+    this.resizeStartX = e.clientX;
+    this.resizeStartWidth = this.uiState.value.inspectorWidth;
+    window.addEventListener('mousemove', this.handleResizeMove);
+    window.addEventListener('mouseup', this.handleResizeEnd);
+  };
+
+  private handleResizeMove = (e: MouseEvent) => {
+    if (!this.isResizing) return;
+    const delta = this.resizeStartX - e.clientX;
+    uiStore.getState().setInspectorWidth(this.resizeStartWidth + delta);
+  };
+
+  private handleResizeEnd = () => {
+    this.stopResizing();
+  };
+
+  private stopResizing() {
+    if (this.isResizing) {
+      this.isResizing = false;
+    }
+    window.removeEventListener('mousemove', this.handleResizeMove);
+    window.removeEventListener('mouseup', this.handleResizeEnd);
   }
 
   private handleImageSelected = (e: CustomEvent<{ image?: ImageCardItem }>) => {
@@ -296,9 +334,8 @@ export class ImageInspector extends LitElement {
 
   render() {
     const state = this.inspectorState.value;
-    if (!state.isVisible) {
-      return html`<aside id="inspector-panel" class="hidden is-hidden"></aside>`;
-    }
+    const { inspectorWidth } = this.uiState.value;
+    const isCollapsed = !state.isVisible;
 
     const img = state.selectedImage;
     const assignedGalleries = img ? this.getAssignedGalleries(img) : [];
@@ -310,23 +347,48 @@ export class ImageInspector extends LitElement {
     const tags = img ? this.getTags(img) : [];
 
     return html`
-      <aside id="inspector-panel" class="${styles.panel} custom-scrollbar">
+      <aside
+        id="inspector-panel"
+        class="${styles.panel} custom-scrollbar ${isCollapsed
+          ? `is-collapsed ${styles.panelCollapsed}`
+          : ''} ${this.isResizing ? styles.panelResizing : ''}"
+        style="${isCollapsed ? '' : `width: ${inspectorWidth}px;`}"
+      >
+        ${isCollapsed
+          ? nothing
+          : html`
+              <div
+                id="inspector-resize-handle"
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize Details"
+                class="${styles.resizeHandle} ${this.isResizing ? styles.resizeHandleActive : ''}"
+                @mousedown=${this.handleResizeStart}
+              ></div>
+            `}
+
         <div class="${styles.header}">
-          <div class="${styles.headerTitleWrap}">
-            <span class="${styles.headerIcon}">${renderIcon('info', '', 15)}</span>
-            <span class="${styles.headerTitle}">Image Inspection</span>
-          </div>
+          ${isCollapsed
+            ? nothing
+            : html`
+                <div class="${styles.headerTitleWrap}">
+                  <span class="${styles.headerIcon}">${renderIcon('info', '', 15)}</span>
+                  <span class="${styles.headerTitle}">Details</span>
+                </div>
+              `}
           <button
             id="close-inspector-btn"
             class="${styles.iconBtn}"
-            title="Close Inspector"
-            @click=${() => inspectorStore.getState().toggleVisible(false)}
+            title="${isCollapsed ? 'Expand Details' : 'Collapse Details'}"
+            @click=${() => inspectorStore.getState().toggleVisible()}
           >
-            ${renderIcon('close', '', 15)}
+            ${renderIcon(isCollapsed ? 'chevron-left' : 'chevron-right', '', 15)}
           </button>
         </div>
 
-        ${!img
+        ${isCollapsed
+          ? nothing
+          : !img
           ? html`
               <div class="${styles.emptyState}">
                 ${renderIcon('info', '', 42)}
@@ -366,20 +428,12 @@ export class ImageInspector extends LitElement {
                       @click=${(e: Event) => e.stopPropagation()}
                     >
                       <button
-                        id="rotate-btn"
-                        class="${styles.overlayBtn}"
-                        title="Rotate Image 90°"
-                        @click=${() => inspectorStore.getState().rotate90()}
+                        id="inspector-favorite-btn"
+                        class="${styles.overlayBtn} ${img.isFavorite ? styles.overlayFavBtnActive : ''}"
+                        title="${img.isFavorite ? 'Remove Favorite' : 'Add Favorite'}"
+                        @click=${this.toggleFavorite}
                       >
-                        ${renderIcon('rotate-cw', '', 15)}
-                      </button>
-                      <button
-                        id="fit-toggle-btn"
-                        class="${styles.overlayBtn}"
-                        title="Toggle Image Fit Mode"
-                        @click=${() => inspectorStore.getState().toggleCoverFit()}
-                      >
-                        ${renderIcon('fit', '', 15)}
+                        ${renderIcon('star', '', 15)}
                       </button>
                       <button
                         id="full-page-btn"
@@ -390,28 +444,6 @@ export class ImageInspector extends LitElement {
                         ${renderIcon('expand', '', 15)}
                       </button>
                     </div>
-                  </div>
-
-                  <button
-                    id="inspector-full-page-btn"
-                    class="${styles.fullPageActionBtn}"
-                    title="Display image in full window"
-                    @click=${() => inspectorStore.getState().openFullPage()}
-                  >
-                    ${renderIcon('expand', '', 15)}
-                    <span>Full Page View</span>
-                  </button>
-
-                  <div class="${styles.metaBar}">
-                    <span id="inspector-image-name" class="${styles.imageName}">${img.name}</span>
-                    <button
-                      id="inspector-favorite-btn"
-                      class="${styles.favBtn} ${img.isFavorite ? styles.favBtnActive : ''}"
-                      title="${img.isFavorite ? 'Starred' : 'Star image'}"
-                      @click=${this.toggleFavorite}
-                    >
-                      ${renderIcon('star', '', 16)}
-                    </button>
                   </div>
                 </div>
 

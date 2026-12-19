@@ -264,6 +264,71 @@
   border: 1px solid var(--border-subtle);
 }
 
+.thumbOverlayInfo {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 8;
+  padding: 22px 10px 8px;
+  background: linear-gradient(
+    to top,
+    rgba(8, 11, 18, 0.88) 0%,
+    rgba(8, 11, 18, 0.56) 62%,
+    transparent 100%
+  );
+  color: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  pointer-events: none;
+}
+
+.overlayName {
+  font-weight: 600;
+  font-size: var(--text-xs);
+  color: #ffffff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.overlayMetaRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: var(--text-2xs);
+  color: rgba(241, 245, 249, 0.9);
+}
+
+.overlayMetaText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.overlaySizeMono {
+  font-family: var(--font-mono);
+  flex-shrink: 0;
+}
+
+.overlayTagsRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.overlayTagChip {
+  font-size: var(--text-2xs);
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: rgba(99, 102, 241, 0.32);
+  border: 1px solid rgba(165, 180, 252, 0.35);
+  color: #e0e7ff;
+  white-space: nowrap;
+}
+
 .cardMeta {
   padding: 10px;
 }

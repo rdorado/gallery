@@ -61,6 +61,7 @@ export class ImageGrid extends LitElement {
     tagFilters: s.tagFilters,
     tagInputFilter: s.tagInputFilter,
     gridColumns: s.gridColumns,
+    gridOverlaySettings: s.gridOverlaySettings,
   }));
 
   private libraryState = new StoreController(this, libraryStore, (s) => ({
@@ -80,6 +81,7 @@ export class ImageGrid extends LitElement {
     selectedGalleryName: s.selectedGalleryName,
     galleryRelations: s.galleryRelations,
     tagRelations: s.tagRelations,
+    imageTagsMap: s.imageTagsMap,
   }));
 
   private inspectorState = new StoreController(this, inspectorStore, (s) => ({
@@ -505,7 +507,7 @@ export class ImageGrid extends LitElement {
     const usableWidth = Math.max(280, this.containerWidth - 32 - (colCount - 1) * GRID_GAP_PX);
     const cardWidth = usableWidth / colCount;
     const stageHeight = (cardWidth * 9) / 16;
-    const rowHeight = Math.max(140, Math.round(stageHeight + 60 + GRID_GAP_PX));
+    const rowHeight = Math.max(110, Math.round(stageHeight + GRID_GAP_PX));
 
     const totalRows = Math.ceil(totalItems / colCount);
     const overscanRows = Math.max(2, Math.ceil((this.viewportHeight * 2) / rowHeight));
@@ -790,6 +792,76 @@ export class ImageGrid extends LitElement {
     );
   }
 
+  private openCardFullPage(image: ImageCardItem) {
+    inspectorStore.getState().selectImage(image, false);
+    inspectorStore.getState().openFullPage();
+  }
+
+  private formatCardSize(img: ImageCardItem): string {
+    if (img.size) return img.size;
+    if (typeof img.sizeBytes === 'number' && img.sizeBytes > 0) {
+      if (img.sizeBytes < 1024 * 1024) {
+        return `${Math.max(1, Math.round(img.sizeBytes / 1024))} KB`;
+      }
+      return `${(img.sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+    }
+    return img.dimensions || '';
+  }
+
+  private getImageOverlayTags(img: ImageCardItem): string[] {
+    const galState = this.galleryState.value;
+    const fromStore = galState.imageTagsMap[img.id] || [];
+    const fromRelations = galState.tagRelations
+      .filter((rel) => rel.image_id === img.id && rel.tag_name)
+      .map((rel) => rel.tag_name as string);
+    const combined = [...(img.tags || []), ...fromStore, ...fromRelations]
+      .map((t) => t.trim().replace(/^#/, ''))
+      .filter(Boolean);
+    return Array.from(new Set(combined));
+  }
+
+  private renderCardOverlayInfo(img: ImageCardItem) {
+    const settings = this.uiState.value.gridOverlaySettings;
+    if (!settings.size && !settings.name && !settings.folder && !settings.tags) {
+      return nothing;
+    }
+
+    const sizeLabel = settings.size ? this.formatCardSize(img) : '';
+    const folderLabel = settings.folder
+      ? img.subfolderName
+        ? `${img.folderName} / ${img.subfolderName}`
+        : img.folderName
+      : '';
+    const tags = settings.tags ? this.getImageOverlayTags(img) : [];
+
+    return html`
+      <div class="${styles.thumbOverlayInfo}" data-card-overlay="true">
+        ${settings.name ? html`<div class="${styles.overlayName}">${img.name}</div>` : nothing}
+        ${settings.folder || settings.size
+          ? html`
+              <div class="${styles.overlayMetaRow}">
+                ${settings.folder
+                  ? html`<span class="${styles.overlayMetaText}">${folderLabel}</span>`
+                  : html`<span></span>`}
+                ${settings.size && sizeLabel
+                  ? html`<span class="${styles.overlaySizeMono}">${sizeLabel}</span>`
+                  : nothing}
+              </div>
+            `
+          : nothing}
+        ${settings.tags && tags.length > 0
+          ? html`
+              <div class="${styles.overlayTagsRow}">
+                ${tags.slice(0, 4).map(
+                  (tag) => html`<span class="${styles.overlayTagChip}">#${tag}</span>`
+                )}
+              </div>
+            `
+          : nothing}
+      </div>
+    `;
+  }
+
   render() {
     const ui = this.uiState.value;
     const lib = this.libraryState.value;
@@ -810,11 +882,6 @@ export class ImageGrid extends LitElement {
       sortOption: ui.sortOption,
     });
 
-    const totalMatches =
-      lib.hasMore || lib.totalCount > lib.allImages.length
-        ? lib.totalCount
-        : displayed.length;
-
     return html`
       <main class="${styles.main}">
         <div class="${styles.subheader}">
@@ -824,7 +891,7 @@ export class ImageGrid extends LitElement {
             </span>
             <span class="${styles.dot}">•</span>
             <span id="current-item-count">
-              Showing ${displayed.length} of ${totalMatches} items
+              Showing ${displayed.length} items
             </span>
           </div>
 
@@ -897,6 +964,7 @@ export class ImageGrid extends LitElement {
                 data-selected="${isSelected}"
                 class="${styles.card} ${isSelected ? `is-selected ${styles.cardSelected}` : ''}"
                 @click=${() => this.selectCard(img)}
+                @dblclick=${() => this.openCardFullPage(img)}
               >
                 <div class="${styles.thumbStage}">
                   ${this.renderCardMedia(img, styles.thumbImg)}
@@ -909,18 +977,12 @@ export class ImageGrid extends LitElement {
                       class="${styles.starBtn} ${img.isFavorite ? styles.starBtnActive : ''}"
                       title="${img.isFavorite ? 'Remove Favorite' : 'Mark as Favorite'}"
                       @click=${(e: Event) => this.handleToggleFavorite(img.id, e)}
+                      @dblclick=${(e: Event) => e.stopPropagation()}
                     >
                       ${renderIcon('star', '', 14)}
                     </button>
                   </div>
-                  <div class="${styles.dimensionsBadge}">${img.dimensions}</div>
-                </div>
-                <div class="${styles.cardMeta}">
-                  <div class="${styles.cardTitle}">${img.name}</div>
-                  <div class="${styles.cardSub}">
-                    <span>${img.folderName}</span>
-                    <span class="${styles.formatBadge}">${img.format}</span>
-                  </div>
+                  ${this.renderCardOverlayInfo(img)}
                 </div>
               </div>
             `;
@@ -978,6 +1040,7 @@ export class ImageGrid extends LitElement {
                 ? `is-selected ${styles.cardSelected}`
                 : ''}"
               @click=${() => this.selectCard(img)}
+              @dblclick=${() => this.openCardFullPage(img)}
             >
               <div class="${styles.thumbStage}" style="${aspectStyle}">
                 ${this.renderCardMedia(img, styles.masonryImg)}
@@ -990,15 +1053,12 @@ export class ImageGrid extends LitElement {
                     class="${styles.starBtn} ${img.isFavorite ? styles.starBtnActive : ''}"
                     title="${img.isFavorite ? 'Remove Favorite' : 'Mark as Favorite'}"
                     @click=${(e: Event) => this.handleToggleFavorite(img.id, e)}
+                    @dblclick=${(e: Event) => e.stopPropagation()}
                   >
                     ${renderIcon('star', '', 14)}
                   </button>
                 </div>
-                <div class="${styles.dimensionsBadge}">${img.dimensions}</div>
-              </div>
-              <div class="${styles.masonryFooter}">
-                <div class="${styles.cardTitle}">${img.name}</div>
-                <span class="${styles.formatBadge}">${img.format}</span>
+                ${this.renderCardOverlayInfo(img)}
               </div>
             </div>
           `;
@@ -1036,6 +1096,7 @@ export class ImageGrid extends LitElement {
               data-selected="${isSelected}"
               class="${styles.listRow} ${isSelected ? `is-selected ${styles.listRowSelected}` : ''}"
               @click=${() => this.selectCard(img)}
+              @dblclick=${() => this.openCardFullPage(img)}
             >
               <div class="${styles.listNameCell}">
                 <div class="${styles.listThumb}">
@@ -1056,6 +1117,7 @@ export class ImageGrid extends LitElement {
                   class="${styles.starBtn} ${img.isFavorite ? styles.starBtnActive : ''}"
                   title="${img.isFavorite ? 'Remove Favorite' : 'Mark as Favorite'}"
                   @click=${(e: Event) => this.handleToggleFavorite(img.id, e)}
+                  @dblclick=${(e: Event) => e.stopPropagation()}
                 >
                   ${renderIcon('star', '', 15)}
                 </button>

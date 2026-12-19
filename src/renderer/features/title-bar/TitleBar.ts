@@ -142,6 +142,14 @@ export class TitleBar extends LitElement {
         <div class="${styles.rightGroup}">
           <div class="${styles.controls}">
             <button
+              id="settings-btn"
+              class="${styles.controlBtn}"
+              title="Settings"
+              @click=${() => uiStore.getState().toggleSettings()}
+            >
+              ${renderIcon('settings', '', 14)}
+            </button>
+            <button
               id="theme-toggle-btn"
               class="${styles.controlBtn}"
               title="Toggle Theme"

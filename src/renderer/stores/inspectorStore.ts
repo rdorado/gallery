@@ -8,6 +8,9 @@ export interface InspectorState {
   isVisible: boolean;
   isFullPageOpen: boolean;
   zoomLevel: number;
+  panX: number;
+  panY: number;
+  isActualSize: boolean;
   rotationDeg: number;
   isFlippedH: boolean;
   isFlippedV: boolean;
@@ -23,6 +26,9 @@ export interface InspectorState {
   toggleCoverFit: () => void;
   zoomIn: () => void;
   zoomOut: () => void;
+  setPan: (x: number, y: number) => void;
+  resetPan: () => void;
+  toggleActualSize: () => void;
   resetTransforms: () => void;
   navigateImage: (direction: 'prev' | 'next') => void;
   resetInspector: () => void;
@@ -33,6 +39,9 @@ const initialInspectorData = {
   isVisible: false,
   isFullPageOpen: false,
   zoomLevel: 1,
+  panX: 0,
+  panY: 0,
+  isActualSize: false,
   rotationDeg: 0,
   isFlippedH: false,
   isFlippedV: false,
@@ -70,6 +79,9 @@ export const inspectorStore = createStore<InspectorState>((set, get) => ({
       isFlippedH: false,
       isFlippedV: false,
       isCoverFit: false,
+      panX: 0,
+      panY: 0,
+      isActualSize: false,
       isVisible: openPanel ? true : get().isVisible,
     });
 
@@ -81,21 +93,40 @@ export const inspectorStore = createStore<InspectorState>((set, get) => ({
 
   openFullPage: () => {
     if (get().selectedImage) {
-      set({ isFullPageOpen: true, zoomLevel: 1 });
+      set({ isFullPageOpen: true, zoomLevel: 1, panX: 0, panY: 0, isActualSize: false });
     }
   },
 
-  closeFullPage: () => set({ isFullPageOpen: false, zoomLevel: 1 }),
+  closeFullPage: () =>
+    set({ isFullPageOpen: false, zoomLevel: 1, panX: 0, panY: 0, isActualSize: false }),
 
   rotate90: () => set((state) => ({ rotationDeg: (state.rotationDeg + 90) % 360 })),
   toggleFlipH: () => set((state) => ({ isFlippedH: !state.isFlippedH })),
   toggleFlipV: () => set((state) => ({ isFlippedV: !state.isFlippedV })),
   toggleCoverFit: () => set((state) => ({ isCoverFit: !state.isCoverFit })),
-  zoomIn: () => set((state) => ({ zoomLevel: Math.min(3, state.zoomLevel + 0.25) })),
-  zoomOut: () => set((state) => ({ zoomLevel: Math.max(0.5, state.zoomLevel - 0.25) })),
+  zoomIn: () => set((state) => ({ zoomLevel: Math.min(4, state.zoomLevel + 0.25) })),
+  zoomOut: () =>
+    set((state) => {
+      const nextZoom = Math.max(0.5, state.zoomLevel - 0.25);
+      return nextZoom <= 1 && !state.isActualSize
+        ? { zoomLevel: nextZoom, panX: 0, panY: 0 }
+        : { zoomLevel: nextZoom };
+    }),
+  setPan: (panX, panY) => set({ panX, panY }),
+  resetPan: () => set({ panX: 0, panY: 0 }),
+  toggleActualSize: () =>
+    set((state) => ({
+      isActualSize: !state.isActualSize,
+      zoomLevel: 1,
+      panX: 0,
+      panY: 0,
+    })),
   resetTransforms: () =>
     set({
       zoomLevel: 1,
+      panX: 0,
+      panY: 0,
+      isActualSize: false,
       rotationDeg: 0,
       isFlippedH: false,
       isFlippedV: false,

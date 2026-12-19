@@ -155,6 +155,6 @@ describe('ImageIndexService SQL Pagination & Virtualised ImageGrid', () => {
     expect(element.querySelectorAll('[data-thumb-status="Missing"]').length).toBe(
       mountedCards.length
     );
-    expect(element.querySelector('#current-item-count')?.textContent).toContain('Showing 400 of 400');
+    expect(element.querySelector('#current-item-count')?.textContent?.trim()).toBe('Showing 400 items');
   });
 });

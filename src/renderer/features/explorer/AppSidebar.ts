@@ -31,11 +31,16 @@ export class AppSidebar extends LitElement {
     name: string;
   } | null = null;
 
+  @state() private isResizing = false;
+
   public galleriesLoadingPromise: Promise<void> | null = null;
   private pendingFoldersPersistPromise: Promise<void> | null = null;
+  private resizeStartX = 0;
+  private resizeStartWidth = 256;
 
   private uiState = new StoreController(this, uiStore, (s) => ({
     sidebarCollapsed: s.sidebarCollapsed,
+    sidebarWidth: s.sidebarWidth,
   }));
 
   private libraryState = new StoreController(this, libraryStore, (s) => ({
@@ -126,6 +131,35 @@ export class AppSidebar extends LitElement {
     window.removeEventListener('images-updated', this.handleImagesUpdated as EventListener);
     window.removeEventListener('toggle-favorite', this.handleToggleFavoriteEvent as EventListener);
     window.removeEventListener('image-galleries-updated', this.handleImageGalleriesUpdated as EventListener);
+    this.stopResizing();
+  }
+
+  private handleResizeStart = (e: MouseEvent) => {
+    if (e.button !== 0 || this.uiState.value.sidebarCollapsed) return;
+    e.preventDefault();
+    this.isResizing = true;
+    this.resizeStartX = e.clientX;
+    this.resizeStartWidth = this.uiState.value.sidebarWidth;
+    window.addEventListener('mousemove', this.handleResizeMove);
+    window.addEventListener('mouseup', this.handleResizeEnd);
+  };
+
+  private handleResizeMove = (e: MouseEvent) => {
+    if (!this.isResizing) return;
+    const delta = e.clientX - this.resizeStartX;
+    uiStore.getState().setSidebarWidth(this.resizeStartWidth + delta);
+  };
+
+  private handleResizeEnd = () => {
+    this.stopResizing();
+  };
+
+  private stopResizing() {
+    if (this.isResizing) {
+      this.isResizing = false;
+    }
+    window.removeEventListener('mousemove', this.handleResizeMove);
+    window.removeEventListener('mouseup', this.handleResizeEnd);
   }
 
   private closeContextMenu = () => {
@@ -910,7 +944,7 @@ export class AppSidebar extends LitElement {
                           ${renderIcon('chevron-right', '', 11)}
                         </button>
                       `
-                    : html`<span class="${styles.caretBtn}">${renderIcon('chevron-right', '', 10)}</span>`}
+                    : html`<span class="${styles.caretSpacer}" aria-hidden="true"></span>`}
                   <span class="${styles.folderIcon}">
                     ${renderIcon(isExpanded && hasChildren ? 'folder-open' : 'folder', '', 13)}
                   </span>
@@ -934,12 +968,18 @@ export class AppSidebar extends LitElement {
   }
 
   render() {
-    const { sidebarCollapsed } = this.uiState.value;
+    const { sidebarCollapsed, sidebarWidth } = this.uiState.value;
     const lib = this.libraryState.value;
     const gal = this.galleryState.value;
 
     return html`
-      <aside class="${styles.sidebar} ${sidebarCollapsed ? styles.sidebarCollapsed : ''}">
+      <aside
+        id="explorer-sidebar"
+        class="${styles.sidebar} ${sidebarCollapsed ? styles.sidebarCollapsed : ''} ${this.isResizing
+          ? styles.sidebarResizing
+          : ''}"
+        style="${sidebarCollapsed ? '' : `width: ${sidebarWidth}px;`}"
+      >
         <div class="${styles.header}">
           ${sidebarCollapsed ? nothing : html`<span class="${styles.headerTitle}">Explorer</span>`}
           <button
@@ -953,6 +993,45 @@ export class AppSidebar extends LitElement {
         </div>
 
         <div class="${styles.scrollArea} custom-scrollbar ${sidebarCollapsed ? 'is-hidden' : ''}">
+          <!-- Quick Views Section -->
+          <div>
+            <div class="${styles.sectionHeader}">
+              <span class="${styles.sectionTitle}">Quick Views</span>
+            </div>
+            <div class="${styles.list}">
+              <button
+                class="${styles.quickViewBtn} ${lib.activeView === 'all'
+                  ? styles.quickViewActive
+                  : ''}"
+                @click=${() => this.selectQuickView('all')}
+              >
+                <span class="${styles.rowLeft}">
+                  ${renderIcon('image', '', 14)}
+                  <span>All Images</span>
+                </span>
+                <span class="${styles.quickViewBadge}">
+                  ${Math.max(
+                    lib.allImages.length,
+                    lib.folders.reduce((sum, f) => sum + (f.itemCount || 0), 0)
+                  )}
+                </span>
+              </button>
+
+              <button
+                class="${styles.quickViewBtn} ${lib.activeView === 'favorites'
+                  ? styles.quickViewActive
+                  : ''}"
+                @click=${() => this.selectQuickView('favorites')}
+              >
+                <span class="${styles.rowLeft}">
+                  ${renderIcon('heart', '', 14)}
+                  <span>Starred Favorites</span>
+                </span>
+                <span class="${styles.quickViewBadge}">${lib.favoriteCount}</span>
+              </button>
+            </div>
+          </div>
+
           <!-- Folders Section -->
           <div>
             <input
@@ -1022,7 +1101,8 @@ export class AppSidebar extends LitElement {
                 ? html`<div class="${styles.emptyHint}">
                     No folders added. Click '+' to add one.
                   </div>`
-                : lib.folders.map((folder) => {
+                  : lib.folders.map((folder) => {
+                    const hasSubfolders = Boolean(folder.subfolders && folder.subfolders.length > 0);
                     const isSelected =
                       lib.selectedFolderId === folder.id &&
                       lib.selectedSubfolderId === null &&
@@ -1048,19 +1128,23 @@ export class AppSidebar extends LitElement {
                           }}
                         >
                           <div class="${styles.rowLeft}">
-                            <button
-                              id="toggle-expand-${folder.id}"
-                              class="${styles.caretBtn} ${folder.expanded ? styles.caretExpanded : ''}"
-                              title="${folder.expanded ? 'Collapse Folder' : 'Expand Folder'}"
-                              @click=${(e: Event) => {
-                                e.stopPropagation();
-                                libraryStore.getState().toggleFolderExpand(folder.id);
-                              }}
-                            >
-                              ${renderIcon('chevron-right', '', 12)}
-                            </button>
+                            ${hasSubfolders
+                              ? html`
+                                  <button
+                                    id="toggle-expand-${folder.id}"
+                                    class="${styles.caretBtn} ${folder.expanded ? styles.caretExpanded : ''}"
+                                    title="${folder.expanded ? 'Collapse Folder' : 'Expand Folder'}"
+                                    @click=${(e: Event) => {
+                                      e.stopPropagation();
+                                      libraryStore.getState().toggleFolderExpand(folder.id);
+                                    }}
+                                  >
+                                    ${renderIcon('chevron-right', '', 12)}
+                                  </button>
+                                `
+                              : html`<span class="${styles.caretSpacer}" aria-hidden="true"></span>`}
                             <span class="${styles.folderIcon}">
-                              ${renderIcon(folder.expanded ? 'folder-open' : 'folder', '', 14)}
+                              ${renderIcon(hasSubfolders && folder.expanded ? 'folder-open' : 'folder', '', 14)}
                             </span>
                             <span class="${styles.truncateText}" title="${folder.path || folder.name}">
                               ${folder.name}
@@ -1245,46 +1329,20 @@ export class AppSidebar extends LitElement {
               )}
             </div>
           </div>
-
-          <!-- Quick Views Section -->
-          <div>
-            <div class="${styles.sectionHeader}">
-              <span class="${styles.sectionTitle}">Quick Views</span>
-            </div>
-            <div class="${styles.list}">
-              <button
-                class="${styles.quickViewBtn} ${lib.activeView === 'all'
-                  ? styles.quickViewActive
-                  : ''}"
-                @click=${() => this.selectQuickView('all')}
-              >
-                <span class="${styles.rowLeft}">
-                  ${renderIcon('image', '', 14)}
-                  <span>All Images</span>
-                </span>
-                <span class="${styles.quickViewBadge}">
-                  ${Math.max(
-                    lib.allImages.length,
-                    lib.folders.reduce((sum, f) => sum + (f.itemCount || 0), 0)
-                  )}
-                </span>
-              </button>
-
-              <button
-                class="${styles.quickViewBtn} ${lib.activeView === 'favorites'
-                  ? styles.quickViewActive
-                  : ''}"
-                @click=${() => this.selectQuickView('favorites')}
-              >
-                <span class="${styles.rowLeft}">
-                  ${renderIcon('heart', '', 14)}
-                  <span>Starred Favorites</span>
-                </span>
-                <span class="${styles.quickViewBadge}">${lib.favoriteCount}</span>
-              </button>
-            </div>
-          </div>
         </div>
+
+        ${sidebarCollapsed
+          ? nothing
+          : html`
+              <div
+                id="sidebar-resize-handle"
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize Explorer"
+                class="${styles.resizeHandle} ${this.isResizing ? styles.resizeHandleActive : ''}"
+                @mousedown=${this.handleResizeStart}
+              ></div>
+            `}
 
         ${lib.notification
           ? html`
