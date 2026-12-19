@@ -283,6 +283,7 @@ export const platformBridge = {
 
   async uploadImages(payload: {
     folder: string;
+    folderId?: string;
     subfolder?: string;
     files: UploadFilePayload[];
   }): Promise<ImageCardItem[]> {

@@ -170,3 +170,51 @@ export function findSubfolderByRelativePath(
   }
   return found;
 }
+
+/**
+ * Returns true if `candidatePath` is inside `dirPath` (or equal when `allowSame` is true).
+ * Uses canonical slash/case normalization across POSIX and Windows.
+ */
+export function isPathInsideDirectory(
+  candidatePath: string | null | undefined,
+  dirPath: string | null | undefined,
+  allowSame = false,
+  isWindows = typeof process !== 'undefined' && process.platform === 'win32'
+): boolean {
+  const normCandidate = normalizeCanonicalPath(candidatePath, isWindows);
+  const normDir = normalizeCanonicalPath(dirPath, isWindows);
+  if (!normCandidate || !normDir) return false;
+  if (normCandidate === normDir) return allowSame;
+  const prefix = normDir.endsWith('/') ? normDir : `${normDir}/`;
+  return normCandidate.startsWith(prefix);
+}
+
+/**
+ * Derives the normalized relative subfolder path of a file inside a folder root.
+ * Returns `null` when the file is directly inside `folderRootPath`, or `undefined`
+ * when `fileAbsolutePath` is not contained within `folderRootPath`.
+ */
+export function deriveSubfolderFromPaths(
+  folderRootPath: string | null | undefined,
+  fileAbsolutePath: string | null | undefined,
+  isWindows = typeof process !== 'undefined' && process.platform === 'win32'
+): string | null | undefined {
+  if (isVirtualFolderPath(folderRootPath)) return undefined;
+  if (!fileAbsolutePath || !folderRootPath) return undefined;
+
+  const normRootRaw = folderRootPath.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/+$/, '');
+  const normFileRaw = fileAbsolutePath.replace(/\\/g, '/').replace(/\/+/g, '/');
+  const normRootCmp = isWindows ? normRootRaw.toLowerCase() : normRootRaw;
+  const normFileCmp = isWindows ? normFileRaw.toLowerCase() : normFileRaw;
+  const prefix = normRootCmp.endsWith('/') ? normRootCmp : `${normRootCmp}/`;
+
+  if (!normFileCmp.startsWith(prefix)) return undefined;
+
+  const relRaw = normFileRaw.slice(prefix.length);
+  const parts = relRaw.split('/').filter((seg) => seg.length > 0 && seg !== '.');
+  if (parts.length <= 1) {
+    return null;
+  }
+  return normalizeSubfolderPath(parts.slice(0, -1).join('/'));
+}
+

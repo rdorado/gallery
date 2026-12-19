@@ -488,6 +488,7 @@ export class AppSidebar extends LitElement {
         if (currentBatch.length === 0) return;
         const uploaded = await platformBridge.uploadImages({
           folder: folderName,
+          folderId,
           files: currentBatch,
         });
         if (Array.isArray(uploaded)) {

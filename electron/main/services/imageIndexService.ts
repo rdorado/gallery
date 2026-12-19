@@ -18,7 +18,9 @@ import {
   parseQuickDimensions,
 } from './fileScanner.js';
 import {
+  deriveSubfolderFromPaths,
   makeStableImageId,
+  normalizeCanonicalPath,
   normalizeSubfolderPath,
 } from '../../../src/shared/utils/pathUtils.js';
 
@@ -206,6 +208,31 @@ export class ImageIndexService {
     const db = customDb || (await getDb());
 
     await runInTransaction(db, async () => {
+      const folderRow = await db.get<{ path: string | null }>(
+        'SELECT path FROM folders WHERE id = ?',
+        folderId
+      );
+
+      // Deduplicate within the incoming batch by canonical absolute path or id (last write wins)
+      const dedupedBatch: ImageCardItem[] = [];
+      const seenByAbs = new Map<string, number>();
+      const seenById = new Map<string, number>();
+      for (const img of images) {
+        const canonAbs = img.absolutePath
+          ? normalizeCanonicalPath(path.resolve(img.absolutePath))
+          : null;
+        const prevIdx =
+          (canonAbs ? seenByAbs.get(canonAbs) : undefined) ?? seenById.get(img.id);
+        if (prevIdx !== undefined) {
+          dedupedBatch[prevIdx] = img;
+        } else {
+          const nextIdx = dedupedBatch.length;
+          dedupedBatch.push(img);
+          if (canonAbs) seenByAbs.set(canonAbs, nextIdx);
+          seenById.set(img.id, nextIdx);
+        }
+      }
+
       const stmt = await db.prepare(`
         INSERT INTO images (
           id, name, relative_path, folder_id, absolute_path, extension,
@@ -231,13 +258,37 @@ export class ImageIndexService {
       `);
 
       try {
-        for (const img of images) {
+        const findByAbsSql =
+          process.platform === 'win32'
+            ? 'SELECT id FROM images WHERE LOWER(absolute_path) = LOWER(?)'
+            : 'SELECT id FROM images WHERE absolute_path = ?';
+
+        for (const img of dedupedBatch) {
+          const resolvedAbs = img.absolutePath ? path.resolve(img.absolutePath) : null;
+          const derivedSub = resolvedAbs
+            ? deriveSubfolderFromPaths(folderRow?.path, resolvedAbs)
+            : undefined;
+          const normalizedSub =
+            derivedSub !== undefined
+              ? derivedSub
+              : normalizeSubfolderPath(img.subfolderName);
+
+          // If this physical path is already indexed under a different ID (e.g. legacy upload ID),
+          // update the existing canonical row instead of inserting a duplicate record.
+          let targetId = img.id;
+          if (resolvedAbs) {
+            const existingByPath = await db.get<{ id: string }>(findByAbsSql, resolvedAbs);
+            if (existingByPath) {
+              targetId = existingByPath.id;
+            }
+          }
+
           await stmt.run(
-            img.id,
+            targetId,
             img.name,
             img.relativePath || img.src,
             folderId,
-            img.absolutePath || null,
+            resolvedAbs,
             img.extension || path.extname(img.name).toLowerCase(),
             img.sizeBytes ?? 0,
             img.mtimeMs ?? 0,
@@ -245,7 +296,7 @@ export class ImageIndexService {
             img.height ?? null,
             img.dimensions || null,
             img.format,
-            img.subfolderName || null
+            normalizedSub
           );
         }
       } finally {
@@ -282,10 +333,16 @@ export class ImageIndexService {
   ): Promise<string | null> {
     const db = customDb || (await getDb());
     const resolved = path.resolve(absolutePath);
-    const existing = await db.get<{ id: string }>(
-      'SELECT id FROM images WHERE absolute_path = ?',
-      resolved
-    );
+    const existing =
+      process.platform === 'win32'
+        ? await db.get<{ id: string }>(
+            'SELECT id FROM images WHERE LOWER(absolute_path) = LOWER(?)',
+            resolved
+          )
+        : await db.get<{ id: string }>(
+            'SELECT id FROM images WHERE absolute_path = ?',
+            resolved
+          );
     if (!existing) return null;
     await db.run('DELETE FROM images WHERE id = ?', existing.id);
     return existing.id;
@@ -327,6 +384,8 @@ export class ImageIndexService {
     customDb?: SqliteDb
   ): Promise<ImageCardItem | null> {
     const db = customDb || (await getDb());
+    const resolvedAbs = updated.absolutePath ? path.resolve(updated.absolutePath) : null;
+    const normalizedSub = normalizeSubfolderPath(updated.subfolderName);
     await db.run(
       `UPDATE images
        SET name = ?,
@@ -341,8 +400,8 @@ export class ImageIndexService {
        WHERE id = ?`,
       updated.name,
       updated.relativePath || updated.src,
-      updated.absolutePath || null,
-      updated.subfolderName || null,
+      resolvedAbs,
+      normalizedSub,
       updated.extension || path.extname(updated.name).toLowerCase(),
       updated.sizeBytes ?? 0,
       updated.mtimeMs ?? 0,
@@ -382,6 +441,10 @@ export class ImageIndexService {
     customDb?: SqliteDb
   ): Promise<ImageCardItem | null> {
     const db = customDb || (await getDb());
+    const whereClause =
+      process.platform === 'win32'
+        ? 'WHERE LOWER(i.absolute_path) = LOWER(?)'
+        : 'WHERE i.absolute_path = ?';
     const row = await db.get<IndexedImageRow>(
       `SELECT i.*,
               fl.name AS folder_name,
@@ -397,7 +460,7 @@ export class ImageIndexService {
        FROM images i
        LEFT JOIN folders fl ON fl.id = i.folder_id
        LEFT JOIN thumbnails t ON t.image_id = i.id AND t.variant = 'grid-320'
-       WHERE i.absolute_path = ?`,
+       ${whereClause}`,
       path.resolve(absolutePath)
     );
     return row ? mapRowToImageCard(row) : null;
@@ -476,7 +539,9 @@ export class ImageIndexService {
         );
         params.push(normSub.toLowerCase());
       } else {
-        whereClauses.push(`(i.subfolder_name IS NULL OR TRIM(i.subfolder_name) = '')`);
+        whereClauses.push(
+          `TRIM(REPLACE(COALESCE(i.subfolder_name, ''), '\\', '/'), '/') IN ('', '.')`
+        );
       }
     }
 

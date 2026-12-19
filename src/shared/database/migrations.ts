@@ -1,5 +1,9 @@
 import type { Database } from 'sqlite';
 import type sqlite3 from 'sqlite3';
+import {
+  ensureUniqueAbsPathIndex,
+  repairImageOwnershipAndDuplicates,
+} from './repairImageOwnership.js';
 
 export type SqliteDb = Database<sqlite3.Database, sqlite3.Statement>;
 
@@ -90,6 +94,14 @@ const MIGRATIONS: MigrationStep[] = [
         CREATE INDEX IF NOT EXISTS idx_folders_path ON folders (path);
         CREATE INDEX IF NOT EXISTS idx_images_folder_name_nocase ON images (folder_id, name COLLATE NOCASE, id);
       `);
+    },
+  },
+  {
+    version: 4,
+    name: '004_repair_image_ownership_and_dedupe_paths',
+    up: async (db) => {
+      await repairImageOwnershipAndDuplicates(db);
+      await ensureUniqueAbsPathIndex(db);
     },
   },
 ];

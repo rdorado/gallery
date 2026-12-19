@@ -18,8 +18,11 @@ import { thumbnailService } from './thumbnailService.js';
 import { thumbnailTaskQueue } from './thumbnailTaskQueue.js';
 import {
   areFoldersSameLocation,
+  isPathInsideDirectory,
+  isVirtualFolderPath,
   shortStableHash,
 } from '../../../src/shared/utils/pathUtils.js';
+import { repairImageOwnershipAndDuplicates } from '../../../src/shared/database/repairImageOwnership.js';
 
 export class GalleryDataService {
   private initialized = false;
@@ -135,19 +138,33 @@ export class GalleryDataService {
     );
 
     const folderId = existing?.id || `f-${shortStableHash(imported.rootPath)}-${Date.now()}`;
+    const excludedRoots = existingFolders
+      .filter((f) => f.id !== folderId && !isVirtualFolderPath(f.path))
+      .filter((f) => isPathInsideDirectory(f.path, imported.rootPath, false))
+      .map((f) => f.path!);
+
+    const filteredImages =
+      excludedRoots.length > 0
+        ? imported.images.filter(
+            (img) =>
+              !img.absolutePath ||
+              !excludedRoots.some((exRoot) => isPathInsideDirectory(img.absolutePath, exRoot, true))
+          )
+        : imported.images;
+
     const folderItem: FolderItem = existing
       ? {
           ...existing,
           path: imported.rootPath,
           expanded: true,
           subfolders: imported.subfolders,
-          itemCount: imported.images.length,
+          itemCount: filteredImages.length,
         }
       : {
           id: folderId,
           name: imported.folderName,
           path: imported.rootPath,
-          itemCount: imported.images.length,
+          itemCount: filteredImages.length,
           expanded: true,
           subfolders: imported.subfolders,
         };
@@ -160,8 +177,25 @@ export class GalleryDataService {
     }
 
     await imageIndexService.ensureFolderRow(folderItem, db);
-    const scopedImages = imported.images.map((img) => ({ ...img, folderId }));
+    const scopedImages = filteredImages.map((img) => ({ ...img, folderId }));
     await imageIndexService.upsertImages(folderId, scopedImages, db);
+
+    // If this imported folder is nested inside an already-registered parent folder (or vice versa),
+    // re-assign ownership to the deepest registered folder while preserving all user metadata.
+    const repairSummary = await repairImageOwnershipAndDuplicates(db);
+    if (repairSummary.ownershipRowsUpdated > 0 || repairSummary.duplicateRowsRemoved > 0) {
+      for (const f of existingFolders) {
+        if (f.id !== folderId && !isVirtualFolderPath(f.path)) {
+          if (
+            isPathInsideDirectory(imported.rootPath, f.path, false) ||
+            isPathInsideDirectory(f.path, imported.rootPath, false)
+          ) {
+            await folderRegistryService.refreshFolderTreeCounts(f.id, db);
+          }
+        }
+      }
+    }
+
     const refreshed =
       (await folderRegistryService.refreshFolderTreeCounts(folderId, db)) || folderItem;
 
@@ -180,17 +214,20 @@ export class GalleryDataService {
   public async ingestUploadedImages(
     folderName: string,
     uploadedImages: ImageCardItem[],
-    customDb?: SqliteDb
+    customDb?: SqliteDb,
+    preferredFolderId?: string
   ): Promise<{ folder: FolderItem; images: ImageCardItem[] }> {
     const db = customDb || (await getDb());
     const cleanName = folderName.trim() || 'General';
     const existingFolders = await folderRegistryService.getRegisteredFolders(db);
-    const existing = existingFolders.find(
-      (f) => f.name.toLowerCase() === cleanName.toLowerCase()
-    );
+    const existing =
+      (preferredFolderId ? existingFolders.find((f) => f.id === preferredFolderId) : undefined) ||
+      existingFolders.find((f) => f.name.toLowerCase() === cleanName.toLowerCase());
 
     const folderId =
-      existing?.id || `f-${cleanName}`.replace(/[^a-zA-Z0-9-]/g, '_');
+      existing?.id ||
+      preferredFolderId?.trim() ||
+      `f-${cleanName}`.replace(/[^a-zA-Z0-9-]/g, '_');
     const folderItem: FolderItem = existing || {
       id: folderId,
       name: cleanName,

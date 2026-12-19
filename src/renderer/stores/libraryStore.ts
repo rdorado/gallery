@@ -11,6 +11,7 @@ import { platformBridge } from '../services/bridge.js';
 import {
   areFoldersSameLocation,
   findSubfolderWithPath,
+  normalizeCanonicalPath,
   normalizeSubfolderPath,
 } from '../../shared/utils/pathUtils.js';
 
@@ -219,10 +220,15 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
     const normName = folderName.toLowerCase().trim();
     set((state) => {
       const kept = state.allImages.filter((img) => {
+        const isClientUrl = img.src.startsWith('blob:') || img.src.startsWith('data:');
+        const matchName = img.folderName?.toLowerCase().trim() === normName;
+        // Evict stale client-side preview entries for the same folder even if IDs changed on sync
+        if (isClientUrl && matchName) {
+          return false;
+        }
         if (folderId && img.folderId) {
           return img.folderId !== folderId;
         }
-        const matchName = img.folderName?.toLowerCase().trim() === normName;
         const matchId = Boolean(folderId && img.folderId === folderId);
         return !matchName && !matchId;
       });
@@ -590,7 +596,15 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
 
     if (event.type === 'file-added' && event.image) {
       set((state) => {
-        if (state.allImages.some((i) => i.id === event.image!.id)) {
+        const incomingAbs = normalizeCanonicalPath(event.image!.absolutePath);
+        if (
+          state.allImages.some(
+            (i) =>
+              i.id === event.image!.id ||
+              (incomingAbs !== null &&
+                normalizeCanonicalPath(i.absolutePath) === incomingAbs)
+          )
+        ) {
           return state;
         }
         // Only insert into the visible grid list when the added file belongs to the active view

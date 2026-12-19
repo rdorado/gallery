@@ -15,7 +15,11 @@ import {
   scanFoldersFromDisk,
   scanSubfoldersFromDisk,
 } from './fileScanner.js';
-import { areFoldersSameLocation, isVirtualFolderPath } from '../../../src/shared/utils/pathUtils.js';
+import {
+  areFoldersSameLocation,
+  isPathInsideDirectory,
+  isVirtualFolderPath,
+} from '../../../src/shared/utils/pathUtils.js';
 
 export interface ResolvedFolderRoot {
   folder: FolderItem;
@@ -109,6 +113,26 @@ export class FolderRegistryService {
   }
 
   /**
+   * Returns canonical filesystem paths of other registered folders nested strictly inside `folder`.
+   */
+  public getDescendantRegisteredPaths(
+    folder: FolderItem,
+    allFolders: FolderItem[]
+  ): string[] {
+    const resolved = this.resolveDiskPath(folder);
+    if (!resolved || resolved.isLocalMediaRoot) return [];
+    const excluded: string[] = [];
+    for (const other of allFolders) {
+      if (other.id === folder.id) continue;
+      if (!other.path || isVirtualFolderPath(other.path)) continue;
+      if (isPathInsideDirectory(other.path, resolved.diskPath, false)) {
+        excluded.push(path.resolve(other.path));
+      }
+    }
+    return excluded;
+  }
+
+  /**
    * Recomputes subfolder tree & direct/total counts for a folder from disk + SQLite.
    */
   public async refreshFolderTreeCounts(
@@ -123,8 +147,15 @@ export class FolderRegistryService {
     const resolved = this.resolveDiskPath(target);
     if (resolved) {
       try {
+        const excluded = this.getDescendantRegisteredPaths(target, folders);
         const scopeKey = resolved.isLocalMediaRoot ? target.id : resolved.diskPath;
-        const subRes = scanSubfoldersFromDisk(resolved.diskPath, [target.name], scopeKey);
+        const subRes = scanSubfoldersFromDisk(
+          resolved.diskPath,
+          [target.name],
+          scopeKey,
+          [],
+          excluded
+        );
         target.subfolders = subRes.subfolders;
         target.itemCount = subRes.totalCount;
       } catch {

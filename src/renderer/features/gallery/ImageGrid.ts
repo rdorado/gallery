@@ -383,6 +383,9 @@ export class ImageGrid extends LitElement {
       if (hasClientUrls && detail.folderName) {
         this.clientObjectUrlFolders.add(detail.folderName.toLowerCase().trim());
       }
+      if (!this.manualOverride) {
+        libraryStore.getState().clearImagesForNavigation();
+      }
       libraryStore.getState().mergeImages(detail.images);
     } else if (!this.manualOverride) {
       libraryStore.getState().clearImagesForNavigation();

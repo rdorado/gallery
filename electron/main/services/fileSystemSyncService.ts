@@ -13,6 +13,7 @@ import { folderRegistryService, type ResolvedFolderRoot } from './folderRegistry
 import { imageIndexService, type IndexedImageRow } from './imageIndexService.js';
 import { thumbnailCacheService } from './thumbnailCacheService.js';
 import { thumbnailTaskQueue } from './thumbnailTaskQueue.js';
+import { isPathInsideDirectory } from '../../../src/shared/utils/pathUtils.js';
 
 export type SyncListener = (event: SyncEventPayload) => void;
 
@@ -64,7 +65,8 @@ function walkImagesInDirectory(
   rootDir: string,
   folderId: string,
   folderName: string,
-  isLocalMediaRoot: boolean
+  isLocalMediaRoot: boolean,
+  excludedSubtreeRoots: string[] = []
 ): WalkResult {
   const images: ImageCardItem[] = [];
   const unreadableDirs: string[] = [];
@@ -104,6 +106,11 @@ function walkImagesInDirectory(
       if (entry.name.startsWith('.')) continue;
       const fullPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
+        if (
+          excludedSubtreeRoots.some((exRoot) => isPathInsideDirectory(fullPath, exRoot, true))
+        ) {
+          continue;
+        }
         walk(fullPath);
       } else if (entry.isFile()) {
         const ext = path.extname(entry.name).toLowerCase();
@@ -295,6 +302,13 @@ export class FileSystemSyncService {
 
     const batch = ctx.pendingEvents.splice(0, ctx.pendingEvents.length);
     const db = this.customDb || (await getDb());
+    const registeredFolders = await folderRegistryService.getRegisteredFolders(db);
+    const currentFolder = registeredFolders.find((f) => f.id === ctx.folderId);
+    const excludedRoots = currentFolder
+      ? folderRegistryService.getDescendantRegisteredPaths(currentFolder, registeredFolders)
+      : [];
+    const isExcluded = (p: string) =>
+      excludedRoots.some((exRoot) => isPathInsideDirectory(p, exRoot, true));
 
     const adds = new Map<string, string>();
     const changes = new Map<string, string>();
@@ -303,6 +317,7 @@ export class FileSystemSyncService {
     const unlinkDirs = new Set<string>();
 
     for (const ev of batch) {
+      if (isExcluded(ev.filePath)) continue;
       if (ev.kind === 'add') {
         adds.set(ev.filePath, ev.filePath);
         unlinks.delete(ev.filePath);
@@ -344,6 +359,23 @@ export class FileSystemSyncService {
         ctx.isLocalMediaRoot
       );
       if (!built) continue;
+
+      // Avoid inserting a duplicate row when the physical file is already indexed (e.g. uploaded via API)
+      const alreadyIndexed = await imageIndexService.getImageByPath(addedPath, db);
+      if (alreadyIndexed) {
+        const targetId = alreadyIndexed.id;
+        thumbnailTaskQueue.clearImageDeletedFlag(targetId);
+        await imageIndexService.upsertImages(ctx.folderId, [{ ...built, id: targetId }], db);
+        const updated = await imageIndexService.getImageById(targetId, db);
+        this.emit({
+          type: 'file-modified',
+          folderId: ctx.folderId,
+          folderName: ctx.folderName,
+          imageId: targetId,
+          image: updated || { ...built, id: targetId },
+        });
+        continue;
+      }
 
       let matchedOld: { id: string } | null = null;
       for (const [oldPath, oldImg] of unlinkedRowByPath.entries()) {
@@ -506,8 +538,16 @@ export class FileSystemSyncService {
     const { folder, diskPath, isLocalMediaRoot } = resolved;
 
     await imageIndexService.ensureFolderRow(folder, db);
+    const allRegistered = await folderRegistryService.getRegisteredFolders(db);
+    const excludedRoots = folderRegistryService.getDescendantRegisteredPaths(folder, allRegistered);
 
-    const walkResult = walkImagesInDirectory(diskPath, folder.id, folder.name, isLocalMediaRoot);
+    const walkResult = walkImagesInDirectory(
+      diskPath,
+      folder.id,
+      folder.name,
+      isLocalMediaRoot,
+      excludedRoots
+    );
     const diskImages = walkResult.images;
     const dbRows = await imageIndexService.getIndexedRowsForFolder(folder.id, db);
 

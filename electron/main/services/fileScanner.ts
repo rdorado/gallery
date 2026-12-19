@@ -8,6 +8,7 @@ import type {
   UploadFilePayload,
 } from '../../../src/shared/types/domain.js';
 import {
+  isPathInsideDirectory,
   makeStableImageId,
   makeStableSubfolderId,
   normalizeSubfolderPath,
@@ -122,7 +123,8 @@ export function scanSubfoldersFromDisk(
   currentDir: string,
   parentPathParts: string[],
   rootScopeId?: string,
-  relativeSubParts: string[] = []
+  relativeSubParts: string[] = [],
+  excludedSubtreeRoots: string[] = []
 ): { subfolders: SubfolderItem[]; totalCount: number; directCount: number } {
   if (!fs.existsSync(currentDir)) {
     return { subfolders: [], totalCount: 0, directCount: 0 };
@@ -143,9 +145,20 @@ export function scanSubfoldersFromDisk(
       }
     } else if (entry.isDirectory()) {
       const childDir = path.join(currentDir, entry.name);
+      if (
+        excludedSubtreeRoots.some((exRoot) => isPathInsideDirectory(childDir, exRoot, true))
+      ) {
+        continue;
+      }
       const nextParts = [...parentPathParts, entry.name];
       const nextRelParts = [...relativeSubParts, entry.name];
-      const childRes = scanSubfoldersFromDisk(childDir, nextParts, effectiveScope, nextRelParts);
+      const childRes = scanSubfoldersFromDisk(
+        childDir,
+        nextParts,
+        effectiveScope,
+        nextRelParts,
+        excludedSubtreeRoots
+      );
       totalCount += childRes.totalCount;
 
       subfolders.push({
@@ -318,10 +331,7 @@ export function saveUploadedImages(
     if (!file.name || !file.data) continue;
 
     const safeName = sanitizeFileName(file.name);
-    const effectiveSubfolder = (file.subfolder || subfolder || '')
-      .trim()
-      .replace(/\\/g, '/')
-      .replace(/^\/+|\/+$/g, '');
+    const effectiveSubfolder = normalizeSubfolderPath(file.subfolder || subfolder || '') || '';
     const subSegments = effectiveSubfolder ? effectiveSubfolder.split('/').filter(Boolean) : [];
     const destSegments = [targetFolder, ...subSegments];
     const destDir = resolveSafePath(baseDir, ...destSegments);
@@ -396,10 +406,19 @@ export function saveUploadedImages(
  * Imports an external directory chosen via Electron's native open dialog
  * by scanning its tree and returning normalized metadata.
  */
-export function scanExternalDirectory(selectedRootPath: string): DirectoryImportResult {
+export function scanExternalDirectory(
+  selectedRootPath: string,
+  excludedSubtreeRoots: string[] = []
+): DirectoryImportResult {
   const resolvedRoot = path.resolve(selectedRootPath);
   const folderName = path.basename(resolvedRoot) || 'Imported Folder';
-  const subResult = scanSubfoldersFromDisk(resolvedRoot, [folderName], resolvedRoot);
+  const subResult = scanSubfoldersFromDisk(
+    resolvedRoot,
+    [folderName],
+    resolvedRoot,
+    [],
+    excludedSubtreeRoots
+  );
   const images: ImageCardItem[] = [];
 
   function collectImages(currentDir: string, relativeParts: string[]): void {
@@ -413,6 +432,11 @@ export function scanExternalDirectory(selectedRootPath: string): DirectoryImport
     for (const entry of entries) {
       const fullPath = path.join(currentDir, entry.name);
       if (entry.isDirectory()) {
+        if (
+          excludedSubtreeRoots.some((exRoot) => isPathInsideDirectory(fullPath, exRoot, true))
+        ) {
+          continue;
+        }
         collectImages(fullPath, [...relativeParts, entry.name]);
       } else if (entry.isFile()) {
         const ext = path.extname(entry.name).toLowerCase();

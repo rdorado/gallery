@@ -74,6 +74,7 @@ export interface ElectronAPI {
   reconcileLibrary: (folderId?: string) => Promise<ReconciliationSummary>;
   uploadImages: (payload: {
     folder: string;
+    folderId?: string;
     subfolder?: string;
     files: UploadFilePayload[];
   }) => Promise<ImageCardItem[]>;

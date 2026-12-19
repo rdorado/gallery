@@ -114,7 +114,7 @@ export function registerLibraryHandlers(): void {
     IPC_CHANNELS.LIBRARY_UPLOAD_IMAGES,
     async (
       _event,
-      payload: { folder?: string; subfolder?: string; files?: UploadFilePayload[] }
+      payload: { folder?: string; folderId?: string; subfolder?: string; files?: UploadFilePayload[] }
     ) => {
       if (!payload || !Array.isArray(payload.files) || payload.files.length === 0) {
         throw new Error('No files provided for upload');
@@ -122,7 +122,11 @@ export function registerLibraryHandlers(): void {
       const saved = saveUploadedImages(payload.folder, payload.subfolder, payload.files);
       const ingested = await galleryDataService.ingestUploadedImages(
         payload.folder || 'General',
-        saved
+        saved,
+        undefined,
+        typeof payload.folderId === 'string' && payload.folderId.trim()
+          ? payload.folderId.trim()
+          : undefined
       );
       return ingested.images;
     }

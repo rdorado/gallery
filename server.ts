@@ -383,14 +383,16 @@ app.get('/api/events', (req, res) => {
 
 app.post('/api/upload-images', async (req, res) => {
   try {
-    const { folder, subfolder, files } = req.body;
+    const { folder, folderId, subfolder, files } = req.body;
     if (!Array.isArray(files) || files.length === 0) {
       return res.status(400).json({ success: false, error: 'No files provided' });
     }
     const uploadedImages = saveUploadedImages(folder, subfolder, files);
     const ingested = await galleryDataService.ingestUploadedImages(
       typeof folder === 'string' && folder.trim() ? folder.trim() : 'General',
-      uploadedImages
+      uploadedImages,
+      undefined,
+      typeof folderId === 'string' && folderId.trim() ? folderId.trim() : undefined
     );
     return res.json({
       success: true,

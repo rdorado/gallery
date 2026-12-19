@@ -11,6 +11,10 @@ import type {
   SubfolderItem,
 } from '../types/domain.js';
 import { runMigrations } from './migrations.js';
+import {
+  deriveSubfolderFromPaths,
+  normalizeSubfolderPath,
+} from '../utils/pathUtils.js';
 
 export type { FolderItem, SubfolderItem, GalleryItemCategory };
 
@@ -462,6 +466,33 @@ export async function ensureImageFolderRecord(
   const relativePath = image.src || `/images/${folderName}/${image.name}`;
   const ext = path.extname(image.name).toLowerCase();
   const format = image.format || ext.replace('.', '').toUpperCase() || 'PNG';
+  const resolvedAbs = image.absolutePath ? path.resolve(image.absolutePath) : null;
+  const folderRow = await db.get<{ path: string | null }>(
+    'SELECT path FROM folders WHERE id = ?',
+    finalFolderId
+  );
+  const derivedSub = resolvedAbs
+    ? deriveSubfolderFromPaths(folderRow?.path, resolvedAbs)
+    : undefined;
+  const normalizedSub =
+    derivedSub !== undefined ? derivedSub : normalizeSubfolderPath(image.subfolderName);
+
+  let targetImageId = image.id;
+  if (resolvedAbs) {
+    const existingByPath =
+      process.platform === 'win32'
+        ? await db.get<{ id: string }>(
+            'SELECT id FROM images WHERE LOWER(absolute_path) = LOWER(?)',
+            resolvedAbs
+          )
+        : await db.get<{ id: string }>(
+            'SELECT id FROM images WHERE absolute_path = ?',
+            resolvedAbs
+          );
+    if (existingByPath) {
+      targetImageId = existingByPath.id;
+    }
+  }
 
   await db.run(
     `INSERT INTO images (
@@ -481,12 +512,12 @@ export async function ensureImageFolderRecord(
        height = COALESCE(excluded.height, images.height),
        dimensions = COALESCE(excluded.dimensions, images.dimensions),
        format = COALESCE(excluded.format, images.format),
-       subfolder_name = COALESCE(excluded.subfolder_name, images.subfolder_name)`,
-    image.id,
+       subfolder_name = excluded.subfolder_name`,
+    targetImageId,
     image.name,
     relativePath,
     finalFolderId,
-    image.absolutePath || null,
+    resolvedAbs,
     ext || null,
     image.sizeBytes ?? 0,
     image.mtimeMs ?? 0,
@@ -494,7 +525,7 @@ export async function ensureImageFolderRecord(
     image.height ?? null,
     image.dimensions || null,
     format,
-    image.subfolderName || null
+    normalizedSub
   );
 
   return finalFolderId;
