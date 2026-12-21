@@ -7,7 +7,8 @@ import type {
   SubfolderItem,
   SyncEventPayload,
 } from '../../shared/types/domain.js';
-import { platformBridge } from '../services/bridge.js';
+import { platformBridge, resolveThumbnailSrc } from '../services/bridge.js';
+import { thumbnailMemoryCache } from '../services/thumbnailMemoryCache.js';
 import {
   areFoldersSameLocation,
   findSubfolderWithPath,
@@ -510,9 +511,44 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
       if (res && Array.isArray(res.items)) {
         const nextOffset = (res.offset ?? query.offset ?? 0) + res.items.length;
         set((state) => {
+          const prevById = new Map(state.allImages.map((item) => [item.id, item]));
+          const reconciledItems = res.items.map((item) => {
+            const prev = prevById.get(item.id);
+            const sameSource =
+              prev &&
+              (item.sizeBytes === undefined ||
+                prev.sizeBytes === undefined ||
+                item.sizeBytes === prev.sizeBytes) &&
+              (item.mtimeMs === undefined ||
+                prev.mtimeMs === undefined ||
+                Math.abs(item.mtimeMs - prev.mtimeMs) <= 1);
+
+            if (
+              sameSource &&
+              prev?.thumbnailStatus === 'Ready' &&
+              (prev.thumbnailUrl || prev.thumbnailKey) &&
+              (item.thumbnailStatus === 'Missing' ||
+                item.thumbnailStatus === 'Queued' ||
+                item.thumbnailStatus === 'Processing' ||
+                !item.thumbnailStatus)
+            ) {
+              const preserved: ImageCardItem = {
+                ...item,
+                thumbnailStatus: 'Ready',
+                thumbnailUrl: item.thumbnailUrl ?? prev.thumbnailUrl,
+                thumbnailKey: item.thumbnailKey ?? prev.thumbnailKey,
+              };
+              thumbnailMemoryCache.syncImageMetadata(preserved);
+              return preserved;
+            }
+
+            thumbnailMemoryCache.syncImageMetadata(item);
+            return item;
+          });
+
           const nextImages = reset
-            ? res.items
-            : mergeImageLists(state.allImages, res.items);
+            ? reconciledItems
+            : mergeImageLists(state.allImages, reconciledItems);
           return {
             allImages: nextImages,
             totalCount: res.totalCount ?? nextImages.length,
@@ -537,6 +573,25 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
   applyThumbnailBatchUpdates: (updates) => {
     if (!Array.isArray(updates) || updates.length === 0) return;
     const byId = new Map(updates.map((u) => [u.imageId, u]));
+    for (const u of updates) {
+      if (u.status === 'Ready' && (u.thumbnailUrl || u.thumbnailKey)) {
+        const url = resolveThumbnailSrc(u.thumbnailUrl, u.thumbnailKey);
+        if (url) {
+          thumbnailMemoryCache.markReady(u.imageId, url, {
+            cacheKey: u.thumbnailKey,
+            width: u.width,
+            height: u.height,
+            isThumbnail: true,
+          });
+        }
+      } else if (u.status === 'Failed') {
+        thumbnailMemoryCache.markFailed(u.imageId, u.thumbnailKey);
+      } else if (u.status === 'Invalidated') {
+        thumbnailMemoryCache.invalidate(u.imageId);
+      } else if (u.status === 'Queued' || u.status === 'Processing') {
+        thumbnailMemoryCache.markPending(u.imageId, { cacheKey: u.thumbnailKey });
+      }
+    }
     set((state) => {
       let changed = false;
       const nextImages = state.allImages.map((img) => {
@@ -632,6 +687,7 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
     }
 
     if (event.type === 'file-deleted' && event.imageId) {
+      thumbnailMemoryCache.invalidate(event.imageId);
       set((state) => {
         const removed = state.allImages.find((i) => i.id === event.imageId);
         if (!removed) return state;
@@ -650,6 +706,7 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
 
     if (event.type === 'file-modified' && (event.image || event.imageId)) {
       const targetId = event.image?.id || event.imageId!;
+      thumbnailMemoryCache.invalidate(targetId);
       set((state) => ({
         allImages: state.allImages.map((img) =>
           img.id === targetId
@@ -668,6 +725,9 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
 
     if (event.type === 'file-renamed' && event.image) {
       const matchId = event.oldImageId || event.imageId || event.image.id;
+      if (matchId !== event.image.id) {
+        thumbnailMemoryCache.invalidate(matchId);
+      }
       set((state) => ({
         allImages: state.allImages.map((img) =>
           img.id === matchId
@@ -725,7 +785,10 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
     }
   },
 
-  resetLibrary: () => set(initialLibraryData),
+  resetLibrary: () => {
+    thumbnailMemoryCache.clear();
+    set(initialLibraryData);
+  },
 }));
 
 export { findSubfolderInTree, findSubfolderWithPath };

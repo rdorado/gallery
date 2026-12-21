@@ -4,14 +4,28 @@ import { app, net, protocol } from 'electron';
 import { pathToFileURL } from 'url';
 import { configureDbPath } from '../../src/shared/database/db.js';
 import { registerAllIpcHandlers } from './ipc/index.js';
-import { getImagesBaseDir, resolveSafePath } from './services/fileScanner.js';
+import {
+  configureImagesBaseDir,
+  getImagesBaseDir,
+  resolveSafePath,
+} from './services/fileScanner.js';
 import { galleryDataService } from './services/galleryDataService.js';
 import { imageWorkerHost } from './services/imageWorkerHost.js';
+import {
+  getLegacyLinuxDataDirs,
+  migrateLegacySnapData,
+  resolveAppPaths,
+  resolveSnapLaunchFlags,
+} from './services/snapEnvironment.js';
 import {
   configureThumbnailCacheDir,
   thumbnailCacheService,
 } from './services/thumbnailCacheService.js';
 import { createMainWindow } from './windowManager.js';
+
+for (const flag of resolveSnapLaunchFlags()) {
+  app.commandLine.appendSwitch(flag);
+}
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -80,8 +94,22 @@ if (!singleInstanceLock) {
 
   void app.whenReady().then(() => {
     const userDataDir = app.getPath('userData');
-    configureDbPath(path.join(userDataDir, 'gallery.db'));
-    configureThumbnailCacheDir(path.join(userDataDir, 'thumb-cache'));
+    const appPaths = resolveAppPaths({
+      userDataDir,
+      isPackaged: app.isPackaged,
+    });
+
+    if (appPaths.isSnap) {
+      migrateLegacySnapData({
+        targetDbPath: appPaths.dbPath,
+        targetThumbCacheDir: appPaths.thumbCacheDir,
+        legacyDataDirs: getLegacyLinuxDataDirs(userDataDir),
+      });
+    }
+
+    configureDbPath(appPaths.dbPath);
+    configureThumbnailCacheDir(appPaths.thumbCacheDir);
+    configureImagesBaseDir(appPaths.imagesBaseDir);
 
     registerMediaProtocol();
     registerAllIpcHandlers();

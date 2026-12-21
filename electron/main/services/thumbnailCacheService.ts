@@ -12,7 +12,7 @@ import { resolveSafePath } from './fileScanner.js';
 
 export const THUMBNAIL_GENERATOR_VERSION = 1;
 export const DEFAULT_MAX_DISK_BYTES = 256 * 1024 * 1024; // 256 MB
-export const DEFAULT_MAX_MEMORY_ENTRIES = 500;
+export const DEFAULT_MAX_MEMORY_ENTRIES = 1000;
 export const DEFAULT_MAX_MEMORY_BYTES = 32 * 1024 * 1024; // 32 MB
 
 export interface MemoryThumbnailEntry {

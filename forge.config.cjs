@@ -1,13 +1,21 @@
 module.exports = {
   packagerConfig: {
-    icon: './icon.png',
+    icon: './snap/gui/gallery.png',
     asar: {
-      unpack: '{dist/assets/**,dist/electron/main/workers/**}',
+      unpack: '**/*.{node,so,so.*}',
+      unpackDir: '{dist/assets,dist/electron/main/workers,node_modules/sqlite3,node_modules/sharp,node_modules/@img}',
     },
     ignore: [
       /^\/src\/renderer/,
       /^\/electron/,
       /^\/tests/,
+      /^\/snap/,
+      /^\/scripts/,
+      /^\/out/,
+      /^\/parts/,
+      /^\/stage/,
+      /^\/prime/,
+      /\.snap$/,
       /^\/\.git/,
       /^\/gallery\.db/,
     ],
@@ -24,7 +32,7 @@ module.exports = {
         options: {
           maintainer: 'Ruben Dorado <ruben.dorados@gmail.com>',
           homepage: 'https://rubendorado.com',
-          icon: './icon.png',
+          icon: './snap/gui/gallery.png',
         },
       },
     },

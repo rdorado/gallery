@@ -154,7 +154,8 @@ export type SyncEventType =
   | 'reconciled'
   | 'thumbnail-ready'
   | 'thumbnail-failed'
-  | 'folder-counts-updated';
+  | 'folder-counts-updated'
+  | 'permission-denied';
 
 export interface SyncEventPayload {
   type: SyncEventType;
@@ -170,6 +171,8 @@ export interface SyncEventPayload {
   height?: number;
   folders?: FolderItem[];
   summary?: ReconciliationSummary;
+  errorMessage?: string;
+  path?: string;
 }
 
 export interface GalleryImageRelation {

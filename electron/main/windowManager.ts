@@ -22,6 +22,24 @@ function resolveRendererHtml(): string | undefined {
   return candidates.find((p) => fs.existsSync(p));
 }
 
+function resolveAppIconPath(): string | undefined {
+  const candidates = [
+    process.env.SNAP ? path.resolve(process.env.SNAP, 'meta/gui/icon.png') : '',
+    process.env.SNAP
+      ? path.resolve(process.env.SNAP, 'share/icons/hicolor/512x512/apps/gallery.png')
+      : '',
+    path.resolve(__dirname, '../../../snap/gui/gallery.png'),
+    path.resolve(__dirname, '../../snap/gui/gallery.png'),
+    path.resolve(__dirname, '../../icon.png'),
+    path.resolve(process.resourcesPath || '', 'snap/gui/gallery.png'),
+    path.resolve(process.resourcesPath || '', 'app/snap/gui/gallery.png'),
+    path.resolve(process.resourcesPath || '', 'icon.png'),
+    path.resolve(process.cwd(), 'snap/gui/gallery.png'),
+    path.resolve(process.cwd(), 'icon.png'),
+  ];
+  return candidates.find((p) => p && fs.existsSync(p));
+}
+
 export function createMainWindow(): BrowserWindow {
   if (mainWindow && !mainWindow.isDestroyed()) {
     if (mainWindow.isMinimized()) mainWindow.restore();
@@ -30,7 +48,7 @@ export function createMainWindow(): BrowserWindow {
   }
 
   const preloadPath = resolvePreloadPath();
-  const iconPath = path.resolve(process.cwd(), 'icon.png');
+  const iconPath = resolveAppIconPath();
 
   mainWindow = new BrowserWindow({
     width: 1280,

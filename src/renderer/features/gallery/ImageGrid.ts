@@ -16,6 +16,7 @@ import {
   resolveThumbnailSrc,
 } from '../../services/bridge.js';
 import { selectFilteredImages } from '../../services/imageSelector.js';
+import { thumbnailMemoryCache } from '../../services/thumbnailMemoryCache.js';
 import { normalizeSubfolderPath } from '../../../shared/utils/pathUtils.js';
 import { galleryStore } from '../../stores/galleryStore.js';
 import { inspectorStore } from '../../stores/inspectorStore.js';
@@ -28,12 +29,16 @@ const PAGE_SIZE = 120;
 const INITIAL_FALLBACK_WINDOW = 48;
 const GRID_GAP_PX = 16;
 const LIST_ROW_HEIGHT_PX = 64;
+const PRELOAD_EXTRA_ITEMS = 24;
+
+type ScrollDirection = 'up' | 'down' | 'idle';
 
 interface VirtualWindow {
   startIndex: number;
   endIndex: number;
   topSpacerPx: number;
   bottomSpacerPx: number;
+  preloadStartIndex: number;
   preloadEndIndex: number;
 }
 
@@ -48,6 +53,10 @@ export class ImageGrid extends LitElement {
   private unsubSyncEvents: (() => void) | null = null;
   private filterQueryTimer: ReturnType<typeof setTimeout> | null = null;
   private thumbScheduleTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingThumbBatch: { requests: ThumbnailRequestItem[]; epoch: number } | null = null;
+  private scrollRafId: number | null = null;
+  private scrollDirection: ScrollDirection = 'idle';
+  private lastScrollTop = 0;
   private pendingReconcileTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingReconcileAttempts = 0;
   private lastRequestedThumbKey = '';
@@ -119,6 +128,10 @@ export class ImageGrid extends LitElement {
     window.addEventListener('image-tags-updated', this.handleImageTagsUpdated);
 
     this.unsubSyncEvents = platformBridge.onSyncEvent((event) => {
+      if (event.type === 'permission-denied' && event.errorMessage) {
+        libraryStore.getState().showNotification(event.errorMessage);
+        return;
+      }
       if (event.type === 'thumbnail-ready' && event.imageId) {
         this.failedThumbnailIds.delete(event.imageId);
       }
@@ -170,6 +183,11 @@ export class ImageGrid extends LitElement {
     if (this.filterQueryTimer) clearTimeout(this.filterQueryTimer);
     if (this.thumbScheduleTimer) clearTimeout(this.thumbScheduleTimer);
     if (this.pendingReconcileTimer) clearTimeout(this.pendingReconcileTimer);
+    if (this.scrollRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.scrollRafId);
+      this.scrollRafId = null;
+    }
+    this.pendingThumbBatch = null;
     if (this.scrollContainer) {
       this.scrollContainer.removeEventListener('scroll', this.handleScroll);
       this.scrollContainer = null;
@@ -208,6 +226,8 @@ export class ImageGrid extends LitElement {
           this.scrollContainer.scrollTop = 0;
         }
         this.viewportScrollTop = 0;
+        this.lastScrollTop = 0;
+        this.scrollDirection = 'idle';
         this.nextOffset = 0;
         if (!this.isClientBlobFolderActive()) {
           void this.fetchQueryPage(true);
@@ -264,9 +284,18 @@ export class ImageGrid extends LitElement {
     }
   }
 
-  private handleScroll = () => {
+  private syncScrollMetrics(): void {
     if (!this.scrollContainer) return;
-    this.viewportScrollTop = this.scrollContainer.scrollTop;
+    const nextScrollTop = this.scrollContainer.scrollTop;
+    const delta = nextScrollTop - this.lastScrollTop;
+    if (delta < -1) {
+      this.scrollDirection = 'up';
+    } else if (delta > 1) {
+      this.scrollDirection = 'down';
+    }
+    this.lastScrollTop = nextScrollTop;
+
+    this.viewportScrollTop = nextScrollTop;
     this.viewportHeight = this.scrollContainer.clientHeight;
     this.containerWidth = this.scrollContainer.clientWidth;
 
@@ -280,6 +309,19 @@ export class ImageGrid extends LitElement {
       remainingPx < Math.max(600, this.viewportHeight * 2)
     ) {
       void this.fetchQueryPage(false);
+    }
+  }
+
+  private handleScroll = () => {
+    if (!this.scrollContainer) return;
+    if (typeof requestAnimationFrame === 'function') {
+      if (this.scrollRafId !== null) return;
+      this.scrollRafId = requestAnimationFrame(() => {
+        this.scrollRafId = null;
+        this.syncScrollMetrics();
+      });
+    } else {
+      this.syncScrollMetrics();
     }
   };
 
@@ -352,6 +394,7 @@ export class ImageGrid extends LitElement {
       clearTimeout(this.thumbScheduleTimer);
       this.thumbScheduleTimer = null;
     }
+    this.pendingThumbBatch = null;
     this.pendingReconcileAttempts = 0;
     this.lastRequestedThumbKey = '';
     this.nextOffset = 0;
@@ -395,6 +438,8 @@ export class ImageGrid extends LitElement {
       this.scrollContainer.scrollTop = 0;
     }
     this.viewportScrollTop = 0;
+    this.lastScrollTop = 0;
+    this.scrollDirection = 'idle';
 
     if (!this.manualOverride && !this.isClientBlobFolderActive()) {
       void this.fetchQueryPage(true);
@@ -528,7 +573,14 @@ export class ImageGrid extends LitElement {
 
   private computeGridWindow(totalItems: number, configuredCols: number): VirtualWindow {
     if (totalItems === 0) {
-      return { startIndex: 0, endIndex: 0, topSpacerPx: 0, bottomSpacerPx: 0, preloadEndIndex: 0 };
+      return {
+        startIndex: 0,
+        endIndex: 0,
+        topSpacerPx: 0,
+        bottomSpacerPx: 0,
+        preloadStartIndex: 0,
+        preloadEndIndex: 0,
+      };
     }
 
     if (this.viewportHeight <= 0 || totalItems <= INITIAL_FALLBACK_WINDOW) {
@@ -538,7 +590,8 @@ export class ImageGrid extends LitElement {
         endIndex: end,
         topSpacerPx: 0,
         bottomSpacerPx: 0,
-        preloadEndIndex: Math.min(totalItems, end + 24),
+        preloadStartIndex: 0,
+        preloadEndIndex: Math.min(totalItems, end + PRELOAD_EXTRA_ITEMS),
       };
     }
 
@@ -553,26 +606,56 @@ export class ImageGrid extends LitElement {
     const totalRows = Math.ceil(totalItems / colCount);
     const maxScrollTop = Math.max(0, totalRows * rowHeight - this.viewportHeight);
     const clampedScrollTop = Math.max(0, Math.min(this.viewportScrollTop, maxScrollTop));
-    const overscanRows = Math.max(2, Math.ceil((this.viewportHeight * 2) / rowHeight));
-    const startRow = Math.max(0, Math.floor(clampedScrollTop / rowHeight) - overscanRows);
+
+    let topOverscanRows: number;
+    let bottomOverscanRows: number;
+    if (this.scrollDirection === 'up') {
+      topOverscanRows = Math.max(3, Math.ceil((this.viewportHeight * 2.5) / rowHeight));
+      bottomOverscanRows = Math.max(2, Math.ceil((this.viewportHeight * 1.5) / rowHeight));
+    } else if (this.scrollDirection === 'down') {
+      topOverscanRows = Math.max(2, Math.ceil((this.viewportHeight * 1.6) / rowHeight));
+      bottomOverscanRows = Math.max(3, Math.ceil((this.viewportHeight * 2.4) / rowHeight));
+    } else {
+      const symmetric = Math.max(2, Math.ceil((this.viewportHeight * 2) / rowHeight));
+      topOverscanRows = symmetric;
+      bottomOverscanRows = symmetric;
+    }
+
+    const startRow = Math.max(0, Math.floor(clampedScrollTop / rowHeight) - topOverscanRows);
     const endRow = Math.min(
       totalRows,
-      Math.ceil((clampedScrollTop + this.viewportHeight) / rowHeight) + overscanRows
+      Math.ceil((clampedScrollTop + this.viewportHeight) / rowHeight) + bottomOverscanRows
     );
-    const preloadEndRow = Math.min(totalRows, endRow + overscanRows);
+    const preloadUpRows =
+      this.scrollDirection === 'up' ? topOverscanRows : Math.max(2, Math.ceil(topOverscanRows / 2));
+    const preloadDownRows =
+      this.scrollDirection === 'down'
+        ? bottomOverscanRows
+        : Math.max(2, Math.ceil(bottomOverscanRows / 2));
+
+    const preloadStartRow = Math.max(0, startRow - preloadUpRows);
+    const preloadEndRow = Math.min(totalRows, endRow + preloadDownRows);
 
     return {
       startIndex: startRow * colCount,
       endIndex: Math.min(totalItems, endRow * colCount),
       topSpacerPx: startRow * rowHeight,
       bottomSpacerPx: Math.max(0, (totalRows - endRow) * rowHeight),
+      preloadStartIndex: preloadStartRow * colCount,
       preloadEndIndex: Math.min(totalItems, preloadEndRow * colCount),
     };
   }
 
   private computeListWindow(totalItems: number): VirtualWindow {
     if (totalItems === 0) {
-      return { startIndex: 0, endIndex: 0, topSpacerPx: 0, bottomSpacerPx: 0, preloadEndIndex: 0 };
+      return {
+        startIndex: 0,
+        endIndex: 0,
+        topSpacerPx: 0,
+        bottomSpacerPx: 0,
+        preloadStartIndex: 0,
+        preloadEndIndex: 0,
+      };
     }
     if (this.viewportHeight <= 0 || totalItems <= INITIAL_FALLBACK_WINDOW) {
       return {
@@ -580,26 +663,46 @@ export class ImageGrid extends LitElement {
         endIndex: totalItems,
         topSpacerPx: 0,
         bottomSpacerPx: 0,
+        preloadStartIndex: 0,
         preloadEndIndex: totalItems,
       };
     }
 
-    const overscan = Math.max(6, Math.ceil((this.viewportHeight * 2) / LIST_ROW_HEIGHT_PX));
-    const startIndex = Math.max(
-      0,
-      Math.floor(this.viewportScrollTop / LIST_ROW_HEIGHT_PX) - overscan
-    );
+    const maxScrollTop = Math.max(0, totalItems * LIST_ROW_HEIGHT_PX - this.viewportHeight);
+    const clampedScrollTop = Math.max(0, Math.min(this.viewportScrollTop, maxScrollTop));
+
+    let topOverscan: number;
+    let bottomOverscan: number;
+    if (this.scrollDirection === 'up') {
+      topOverscan = Math.max(8, Math.ceil((this.viewportHeight * 2.5) / LIST_ROW_HEIGHT_PX));
+      bottomOverscan = Math.max(6, Math.ceil((this.viewportHeight * 1.5) / LIST_ROW_HEIGHT_PX));
+    } else if (this.scrollDirection === 'down') {
+      topOverscan = Math.max(6, Math.ceil((this.viewportHeight * 1.6) / LIST_ROW_HEIGHT_PX));
+      bottomOverscan = Math.max(8, Math.ceil((this.viewportHeight * 2.4) / LIST_ROW_HEIGHT_PX));
+    } else {
+      const symmetric = Math.max(6, Math.ceil((this.viewportHeight * 2) / LIST_ROW_HEIGHT_PX));
+      topOverscan = symmetric;
+      bottomOverscan = symmetric;
+    }
+
+    const startIndex = Math.max(0, Math.floor(clampedScrollTop / LIST_ROW_HEIGHT_PX) - topOverscan);
     const endIndex = Math.min(
       totalItems,
-      Math.ceil((this.viewportScrollTop + this.viewportHeight) / LIST_ROW_HEIGHT_PX) + overscan
+      Math.ceil((clampedScrollTop + this.viewportHeight) / LIST_ROW_HEIGHT_PX) + bottomOverscan
     );
-    const preloadEndIndex = Math.min(totalItems, endIndex + overscan);
+    const preloadUp =
+      this.scrollDirection === 'up' ? topOverscan : Math.max(4, Math.ceil(topOverscan / 2));
+    const preloadDown =
+      this.scrollDirection === 'down' ? bottomOverscan : Math.max(4, Math.ceil(bottomOverscan / 2));
+    const preloadStartIndex = Math.max(0, startIndex - preloadUp);
+    const preloadEndIndex = Math.min(totalItems, endIndex + preloadDown);
 
     return {
       startIndex,
       endIndex,
       topSpacerPx: startIndex * LIST_ROW_HEIGHT_PX,
       bottomSpacerPx: Math.max(0, (totalItems - endIndex) * LIST_ROW_HEIGHT_PX),
+      preloadStartIndex,
       preloadEndIndex,
     };
   }
@@ -663,14 +766,34 @@ export class ImageGrid extends LitElement {
   ): void {
     const requests: ThumbnailRequestItem[] = [];
     const seen = new Set<string>();
+    const readyPreloadCandidates: ImageCardItem[] = [];
 
-    const pushSlice = (from: number, to: number, priority: TaskPriority) => {
-      for (let i = Math.max(0, from); i < Math.min(displayed.length, to); i++) {
+    const pushSlice = (from: number, to: number, priority: TaskPriority, reverse = false) => {
+      const start = Math.max(0, from);
+      const end = Math.min(displayed.length, to);
+      if (start >= end) return;
+
+      const step = reverse ? -1 : 1;
+      const first = reverse ? end - 1 : start;
+      const stop = reverse ? start - 1 : end;
+
+      for (let i = first; i !== stop; i += step) {
         const img = displayed[i];
         if (!img || seen.has(img.id)) continue;
+
+        if (
+          img.thumbnailStatus === 'Ready' &&
+          !this.failedThumbnailIds.has(img.id) &&
+          (img.thumbnailUrl || img.thumbnailKey)
+        ) {
+          if (i < win.startIndex || i >= win.endIndex) {
+            readyPreloadCandidates.push(img);
+          }
+          continue;
+        }
+
         // Skip terminal, in-flight, synthetic/SVG, or client-only items to prevent retry loops
         if (
-          img.thumbnailStatus === 'Ready' ||
           img.thumbnailStatus === 'Failed' ||
           img.thumbnailStatus === 'Processing' ||
           img.thumbnailStatus === 'Queued' ||
@@ -691,13 +814,33 @@ export class ImageGrid extends LitElement {
       }
     };
 
+    // Visible window always gets CRITICAL priority
     pushSlice(win.startIndex, win.endIndex, 'CRITICAL');
-    pushSlice(win.endIndex, win.preloadEndIndex, 'HIGH');
-    pushSlice(win.preloadEndIndex, win.preloadEndIndex + 24, 'MEDIUM');
+
+    // Directional preloading: prioritize rows above the viewport when scrolling up,
+    // and rows below when scrolling down, while keeping a buffer in the opposite direction.
+    if (this.scrollDirection === 'up') {
+      pushSlice(win.preloadStartIndex, win.startIndex, 'HIGH', true);
+      pushSlice(win.preloadStartIndex - PRELOAD_EXTRA_ITEMS, win.preloadStartIndex, 'MEDIUM', true);
+      pushSlice(win.endIndex, win.preloadEndIndex, 'MEDIUM');
+    } else {
+      pushSlice(win.endIndex, win.preloadEndIndex, 'HIGH');
+      pushSlice(win.preloadStartIndex, win.startIndex, 'HIGH', true);
+      pushSlice(win.preloadEndIndex, win.preloadEndIndex + PRELOAD_EXTRA_ITEMS, 'MEDIUM');
+    }
+
+    // Warm the renderer LRU bitmap cache for adjacent ready thumbnails outside the DOM slice
+    if (readyPreloadCandidates.length > 0) {
+      thumbnailMemoryCache.preloadImages(readyPreloadCandidates);
+    }
 
     // Reconcile pending Queued/Processing thumbnails in case SSE completion fired before EventSource connected
     const pendingVisible: ThumbnailRequestItem[] = [];
-    for (let i = Math.max(0, win.startIndex); i < Math.min(displayed.length, win.preloadEndIndex); i++) {
+    for (
+      let i = Math.max(0, win.preloadStartIndex);
+      i < Math.min(displayed.length, win.preloadEndIndex);
+      i++
+    ) {
       const img = displayed[i];
       if (
         img &&
@@ -718,52 +861,78 @@ export class ImageGrid extends LitElement {
     const batchKey = `${epoch}:${requests.map((r) => `${r.imageId}:${r.priority}`).join(',')}`;
     if (batchKey === this.lastRequestedThumbKey) return;
     this.lastRequestedThumbKey = batchKey;
+    this.pendingThumbBatch = { requests, epoch };
 
-    if (this.thumbScheduleTimer) clearTimeout(this.thumbScheduleTimer);
+    // Coalesce without clearing the active timer so continuous scrolling doesn't starve thumbnail requests
+    if (this.thumbScheduleTimer) return;
     this.thumbScheduleTimer = setTimeout(async () => {
-      if (!this.isConnected || libraryStore.getState().navigationEpoch !== epoch) return;
+      this.thumbScheduleTimer = null;
+      const batch = this.pendingThumbBatch;
+      this.pendingThumbBatch = null;
+      if (!batch || !this.isConnected || libraryStore.getState().navigationEpoch !== batch.epoch) {
+        return;
+      }
       try {
-        const res = await platformBridge.requestThumbnails(requests, epoch);
-        if (!this.isConnected || libraryStore.getState().navigationEpoch !== epoch) return;
+        const res = await platformBridge.requestThumbnails(batch.requests, batch.epoch);
+        if (!this.isConnected || libraryStore.getState().navigationEpoch !== batch.epoch) return;
         if (res?.results?.length) {
           for (const item of res.results) {
             if (item.status === 'Failed') {
               this.failedThumbnailIds.add(item.imageId);
+              thumbnailMemoryCache.markFailed(item.imageId, item.thumbnailKey);
             }
           }
           libraryStore.getState().applyThumbnailBatchUpdates(res.results);
         }
       } catch {
-        if (!this.isConnected || libraryStore.getState().navigationEpoch !== epoch) return;
-        for (const r of requests) {
+        if (!this.isConnected || libraryStore.getState().navigationEpoch !== batch.epoch) return;
+        for (const r of batch.requests) {
           this.failedThumbnailIds.add(r.imageId);
+          thumbnailMemoryCache.markFailed(r.imageId);
         }
         libraryStore.getState().applyThumbnailBatchUpdates(
-          requests.map((r) => ({ imageId: r.imageId, status: 'Failed' }))
+          batch.requests.map((r) => ({ imageId: r.imageId, status: 'Failed' }))
         );
       }
     }, 30);
   }
 
   private renderCardMedia(img: ImageCardItem, imgClass: string) {
-    const hasReadyThumb =
-      img.thumbnailStatus === 'Ready' &&
-      !this.failedThumbnailIds.has(img.id) &&
-      Boolean(img.thumbnailUrl || img.thumbnailKey);
+    const isFailedThumb = this.failedThumbnailIds.has(img.id);
+    const cachedLoadedUrl = !isFailedThumb ? thumbnailMemoryCache.getLoadedUrl(img) : null;
+    const resolvedThumbUrl =
+      img.thumbnailStatus === 'Ready' && !isFailedThumb && (img.thumbnailUrl || img.thumbnailKey)
+        ? resolveThumbnailSrc(img.thumbnailUrl, img.thumbnailKey)
+        : '';
 
-    if (hasReadyThumb) {
+    const hasReadyThumb = Boolean(resolvedThumbUrl);
+
+    if (hasReadyThumb || (cachedLoadedUrl && img.thumbnailStatus !== 'Failed')) {
+      const targetSrc = resolvedThumbUrl || cachedLoadedUrl!;
+      const isAlreadyLoaded = Boolean(cachedLoadedUrl && cachedLoadedUrl === targetSrc);
       return html`
         <img
           data-image-id="${img.id}"
-          src="${resolveThumbnailSrc(img.thumbnailUrl, img.thumbnailKey)}"
+          src="${targetSrc}"
           alt="${img.name}"
           class="${imgClass}"
-          decoding="async"
-          loading="lazy"
+          decoding="${isAlreadyLoaded ? 'sync' : 'async'}"
+          loading="eager"
+          @load=${(e: Event) => {
+            const target = e.currentTarget as HTMLImageElement;
+            if (target.dataset.imageId !== img.id || target.dataset.fallbackApplied === '1') return;
+            thumbnailMemoryCache.retainLoadedUrl(
+              img,
+              target.getAttribute('src') || targetSrc,
+              target.naturalWidth || img.width,
+              target.naturalHeight || img.height
+            );
+          }}
           @error=${(e: Event) => {
             const target = e.currentTarget as HTMLImageElement;
             if (target.dataset.imageId !== img.id) return;
             this.failedThumbnailIds.add(img.id);
+            thumbnailMemoryCache.markFailed(img.id, img.thumbnailKey);
             const fallback = resolveImageSrc(img.src);
             if (fallback && target.src !== fallback && !target.dataset.fallbackApplied) {
               target.dataset.fallbackApplied = '1';
@@ -785,14 +954,26 @@ export class ImageGrid extends LitElement {
       img.src.startsWith('data:');
 
     if (canShowDirectSource) {
+      const directSrc = resolveImageSrc(img.src);
+      const isDirectLoaded = thumbnailMemoryCache.getLoadedUrl(img) === directSrc;
       return html`
         <img
           data-image-id="${img.id}"
-          src="${resolveImageSrc(img.src)}"
+          src="${directSrc}"
           alt="${img.name}"
           class="${imgClass}"
-          decoding="async"
-          loading="lazy"
+          decoding="${isDirectLoaded ? 'sync' : 'async'}"
+          loading="eager"
+          @load=${(e: Event) => {
+            const target = e.currentTarget as HTMLImageElement;
+            if (target.dataset.imageId !== img.id) return;
+            thumbnailMemoryCache.retainLoadedUrl(
+              img,
+              target.getAttribute('src') || directSrc,
+              target.naturalWidth || img.width,
+              target.naturalHeight || img.height
+            );
+          }}
         />
       `;
     }
@@ -1072,6 +1253,7 @@ export class ImageGrid extends LitElement {
       endIndex: visibleLimit,
       topSpacerPx: 0,
       bottomSpacerPx: 0,
+      preloadStartIndex: 0,
       preloadEndIndex: Math.min(displayed.length, visibleLimit + colCount * 4),
     };
     this.scheduleThumbnailWindow(displayed, win, epoch);

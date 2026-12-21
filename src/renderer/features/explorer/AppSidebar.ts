@@ -215,22 +215,30 @@ export class AppSidebar extends LitElement {
 
   private async triggerFolderPicker() {
     if (isElectronRuntime()) {
-      const imported = await platformBridge.openDirectoryDialog();
-      if (imported) {
-        galleryStore.getState().selectGallery(null);
-        if (imported.folder) {
-          libraryStore.getState().upsertFolder(imported.folder, true);
-        } else {
-          this.addFolderFromPathOrName(
-            imported.folderName,
-            imported.rootPath,
-            imported.subfolders,
-            imported.directFileCount,
-            true
-          );
+      try {
+        const imported = await platformBridge.openDirectoryDialog();
+        if (imported) {
+          galleryStore.getState().selectGallery(null);
+          if (imported.folder) {
+            libraryStore.getState().upsertFolder(imported.folder, true);
+          } else {
+            this.addFolderFromPathOrName(
+              imported.folderName,
+              imported.rootPath,
+              imported.subfolders,
+              imported.directFileCount,
+              true
+            );
+          }
+          libraryStore.getState().mergeImages(imported.images);
+          this.dispatchFolderSelectedWithImages(imported.folderName, imported.images);
         }
-        libraryStore.getState().mergeImages(imported.images);
-        this.dispatchFolderSelectedWithImages(imported.folderName, imported.images);
+      } catch (err: unknown) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Unable to open folder. Check Snap filesystem permissions.';
+        libraryStore.getState().showNotification(message);
       }
       return;
     }

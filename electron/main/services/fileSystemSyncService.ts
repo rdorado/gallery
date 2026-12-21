@@ -14,6 +14,7 @@ import { imageIndexService, type IndexedImageRow } from './imageIndexService.js'
 import { thumbnailCacheService } from './thumbnailCacheService.js';
 import { thumbnailTaskQueue } from './thumbnailTaskQueue.js';
 import { isPathInsideDirectory } from '../../../src/shared/utils/pathUtils.js';
+import { classifyFilesystemError } from './snapEnvironment.js';
 
 export type SyncListener = (event: SyncEventPayload) => void;
 
@@ -38,6 +39,7 @@ interface WalkResult {
   images: ImageCardItem[];
   hadReadError: boolean;
   rootUnreadable: boolean;
+  rootError?: unknown;
   unreadableDirs: string[];
 }
 
@@ -72,6 +74,7 @@ function walkImagesInDirectory(
   const unreadableDirs: string[] = [];
   let hadReadError = false;
   let rootUnreadable = false;
+  let rootError: unknown;
 
   try {
     const rootStat = fs.statSync(rootDir);
@@ -83,7 +86,13 @@ function walkImagesInDirectory(
     if (code === 'ENOENT' || code === 'ENOTDIR') {
       return { images, hadReadError: false, rootUnreadable: false, unreadableDirs };
     }
-    return { images, hadReadError: true, rootUnreadable: true, unreadableDirs: [rootDir] };
+    return {
+      images,
+      hadReadError: true,
+      rootUnreadable: true,
+      rootError: err,
+      unreadableDirs: [rootDir],
+    };
   }
 
   function walk(dir: string): void {
@@ -97,6 +106,7 @@ function walkImagesInDirectory(
         unreadableDirs.push(path.resolve(dir));
         if (path.resolve(dir) === path.resolve(rootDir)) {
           rootUnreadable = true;
+          rootError = err;
         }
       }
       return;
@@ -129,7 +139,7 @@ function walkImagesInDirectory(
   }
 
   walk(rootDir);
-  return { images, hadReadError, rootUnreadable, unreadableDirs };
+  return { images, hadReadError, rootUnreadable, rootError, unreadableDirs };
 }
 
 export class FileSystemSyncService {
@@ -151,6 +161,28 @@ export class FileSystemSyncService {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  private notifiedPermissionErrors = new Set<string>();
+
+  private emitPermissionDeniedIfNeeded(
+    folderId: string,
+    folderName: string,
+    targetPath: string,
+    err: unknown
+  ): void {
+    const diagnosis = classifyFilesystemError(targetPath, err);
+    if (!diagnosis.isPermissionDenied) return;
+    const dedupeKey = `${folderId}:${path.resolve(targetPath)}:${diagnosis.code || ''}`;
+    if (this.notifiedPermissionErrors.has(dedupeKey)) return;
+    this.notifiedPermissionErrors.add(dedupeKey);
+    this.emit({
+      type: 'permission-denied',
+      folderId,
+      folderName,
+      path: targetPath,
+      errorMessage: diagnosis.message,
+    });
   }
 
   private emit(payload: SyncEventPayload): void {
@@ -242,8 +274,9 @@ export class FileSystemSyncService {
       scheduleFlush();
     });
 
-    watcher.on('error', () => {
+    watcher.on('error', (err) => {
       // Prevent unhandled watcher error crashes on transient permissions issues
+      this.emitPermissionDeniedIfNeeded(folder.id, folder.name, ctx.diskPath, err);
     });
 
     this.watchers.set(folder.id, ctx);
@@ -552,6 +585,9 @@ export class FileSystemSyncService {
     const dbRows = await imageIndexService.getIndexedRowsForFolder(folder.id, db);
 
     if (walkResult.rootUnreadable) {
+      if (walkResult.rootError) {
+        this.emitPermissionDeniedIfNeeded(folder.id, folder.name, diskPath, walkResult.rootError);
+      }
       const summary: ReconciliationSummary = {
         folderId: folder.id,
         added: 0,

@@ -13,6 +13,7 @@ import {
   makeStableSubfolderId,
   normalizeSubfolderPath,
 } from '../../../src/shared/utils/pathUtils.js';
+import { classifyFilesystemError } from './snapEnvironment.js';
 
 export const SUPPORTED_IMAGE_EXTENSIONS = new Set([
   '.svg',
@@ -25,9 +26,18 @@ export const SUPPORTED_IMAGE_EXTENSIONS = new Set([
   '.avif',
 ]);
 
+let configuredImagesBaseDir: string | null = null;
+
+export function configureImagesBaseDir(dirPath: string): void {
+  if (dirPath && dirPath.trim()) {
+    configuredImagesBaseDir = path.resolve(dirPath.trim());
+  }
+}
+
 export function getImagesBaseDir(customBaseDir?: string): string {
   return (
     customBaseDir ||
+    configuredImagesBaseDir ||
     process.env.IMAGES_BASE_DIR ||
     path.resolve(process.cwd(), 'src', 'assets', 'images')
   );
@@ -411,6 +421,15 @@ export function scanExternalDirectory(
   excludedSubtreeRoots: string[] = []
 ): DirectoryImportResult {
   const resolvedRoot = path.resolve(selectedRootPath);
+  try {
+    fs.readdirSync(resolvedRoot);
+  } catch (err: unknown) {
+    const diagnosis = classifyFilesystemError(resolvedRoot, err);
+    const wrapped = new Error(diagnosis.message) as NodeJS.ErrnoException;
+    if (diagnosis.code) wrapped.code = diagnosis.code;
+    throw wrapped;
+  }
+
   const folderName = path.basename(resolvedRoot) || 'Imported Folder';
   const subResult = scanSubfoldersFromDisk(
     resolvedRoot,

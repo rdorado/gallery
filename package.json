@@ -26,6 +26,8 @@
     "forge:package": "electron-forge package",
     "forge:make": "electron-forge make",
     "forge:publish": "electron-forge publish",
+    "snap:validate": "node scripts/validate-snap.mjs",
+    "build:snap": "bash scripts/build-snap.sh",
     "lint": "tsc --noEmit",
     "test": "vitest run"
   },
