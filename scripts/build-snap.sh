@@ -24,6 +24,7 @@ echo "==> Building Gallery production bundles..."
 npm run build
 
 echo "==> Validating Snapcraft configuration and desktop assets..."
+chmod +x snap/local/launch-gallery.sh
 node scripts/validate-snap.mjs
 
 echo "==> Packaging Electron application for linux/${TARGET_ARCH}..."

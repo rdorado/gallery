@@ -84,7 +84,19 @@ if (launcherRaw) {
   check(launcherRaw.includes('--no-sandbox'), 'launch-gallery.sh must pass --no-sandbox for strict Snap Electron');
   check(launcherRaw.includes('SNAP_USER_COMMON'), 'launch-gallery.sh must prepare SNAP_USER_COMMON directories');
   const mode = fs.statSync(launcherPath).mode;
-  check((mode & 0o111) !== 0, 'snap/local/launch-gallery.sh must be executable');
+  const isExecutable = (mode & 0o111) !== 0;
+  const snapEnforcesExec = Boolean(
+    yamlRaw && yamlRaw.includes('chmod +x "$CRAFT_PRIME/bin/launch-gallery"')
+  );
+  check(
+    isExecutable || snapEnforcesExec,
+    'snap/local/launch-gallery.sh must be executable (or chmod +x in snap/snapcraft.yaml)'
+  );
+  if (!isExecutable && snapEnforcesExec) {
+    console.warn(
+      'Warning: snap/local/launch-gallery.sh lacks local +x bit; snapcraft.yaml will apply chmod +x during priming.'
+    );
+  }
 }
 
 // 6. Validate forge.config.cjs ASAR unpacking for native modules
