@@ -99,13 +99,12 @@ if (!singleInstanceLock) {
       isPackaged: app.isPackaged,
     });
 
-    if (appPaths.isSnap) {
-      migrateLegacySnapData({
-        targetDbPath: appPaths.dbPath,
-        targetThumbCacheDir: appPaths.thumbCacheDir,
-        legacyDataDirs: getLegacyLinuxDataDirs(userDataDir),
-      });
-    }
+    migrateLegacySnapData({
+      targetDbPath: appPaths.dbPath,
+      targetThumbCacheDir: appPaths.thumbCacheDir,
+      targetImagesDir: appPaths.isSnap || app.isPackaged ? appPaths.imagesBaseDir : undefined,
+      legacyDataDirs: getLegacyLinuxDataDirs(userDataDir),
+    });
 
     configureDbPath(appPaths.dbPath);
     configureThumbnailCacheDir(appPaths.thumbCacheDir);

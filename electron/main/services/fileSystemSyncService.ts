@@ -1,4 +1,4 @@
-import chokidar, { type FSWatcher } from 'chokidar';
+import type { FSWatcher } from 'chokidar';
 import fs from 'fs';
 import path from 'path';
 import { getDb, type SqliteDb } from '../../../src/shared/database/db.js';
@@ -17,6 +17,26 @@ import { isPathInsideDirectory } from '../../../src/shared/utils/pathUtils.js';
 import { classifyFilesystemError } from './snapEnvironment.js';
 
 export type SyncListener = (event: SyncEventPayload) => void;
+
+type ChokidarModule = typeof import('chokidar');
+
+let chokidarLoaderPromise: Promise<ChokidarModule> | null = null;
+const nativeDynamicImport = new Function(
+  'specifier',
+  'return import(specifier);'
+) as (specifier: string) => Promise<ChokidarModule>;
+
+async function loadChokidar(): Promise<ChokidarModule> {
+  if (!chokidarLoaderPromise) {
+    chokidarLoaderPromise = nativeDynamicImport('chokidar').catch((err) => {
+      chokidarLoaderPromise = null;
+      throw err;
+    });
+  }
+  const mod = await chokidarLoaderPromise;
+  // Support both ESM default export and direct namespace shape
+  return (mod.default ? (mod as ChokidarModule) : mod);
+}
 
 interface QueuedFsEvent {
   kind: 'add' | 'change' | 'unlink' | 'addDir' | 'unlinkDir';
@@ -144,9 +164,37 @@ function walkImagesInDirectory(
 
 export class FileSystemSyncService {
   private watchers = new Map<string, WatcherContext>();
+  private pendingWatcherStarts = new Map<string, { diskPath: string; cancelled: boolean }>();
+  private suppressedPaths = new Map<string, number>();
   private listeners = new Set<SyncListener>();
   private debounceMs = 300;
   private customDb?: SqliteDb;
+  private chokidarLoader?: () => Promise<ChokidarModule>;
+
+  public suppressPaths(paths: string[], ttlMs = 3000): void {
+    const expiresAt = Date.now() + Math.max(250, ttlMs);
+    for (const p of paths) {
+      if (!p) continue;
+      const key =
+        process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
+      this.suppressedPaths.set(key, expiresAt);
+    }
+  }
+
+  private isPathSuppressed(filePath: string): boolean {
+    const now = Date.now();
+    const key =
+      process.platform === 'win32'
+        ? path.resolve(filePath).toLowerCase()
+        : path.resolve(filePath);
+    const expiresAt = this.suppressedPaths.get(key);
+    if (!expiresAt) return false;
+    if (now > expiresAt) {
+      this.suppressedPaths.delete(key);
+      return false;
+    }
+    return true;
+  }
 
   public setDebounceMs(ms: number): void {
     this.debounceMs = Math.max(20, ms);
@@ -154,6 +202,10 @@ export class FileSystemSyncService {
 
   public setDatabase(db?: SqliteDb): void {
     this.customDb = db;
+  }
+
+  public setChokidarLoader(loader?: () => Promise<ChokidarModule>): void {
+    this.chokidarLoader = loader;
   }
 
   public subscribe(listener: SyncListener): () => void {
@@ -195,94 +247,148 @@ export class FileSystemSyncService {
     }
   }
 
-  public startWatchingFolder(resolved: ResolvedFolderRoot): void {
+  public startWatchingFolder(resolved: ResolvedFolderRoot): Promise<void> {
     const { folder, diskPath, isLocalMediaRoot } = resolved;
+    const resolvedDiskPath = path.resolve(diskPath);
+
     if (this.watchers.has(folder.id)) {
       const existing = this.watchers.get(folder.id)!;
-      if (path.resolve(existing.diskPath) === path.resolve(diskPath)) {
-        return;
+      if (path.resolve(existing.diskPath) === resolvedDiskPath) {
+        return Promise.resolve();
       }
       this.stopWatchingFolder(folder.id);
     }
 
-    if (!fs.existsSync(diskPath)) return;
+    const pending = this.pendingWatcherStarts.get(folder.id);
+    if (pending && pending.diskPath === resolvedDiskPath && !pending.cancelled) {
+      return Promise.resolve();
+    }
+    if (pending) {
+      pending.cancelled = true;
+    }
 
-    const watcher = chokidar.watch(diskPath, {
-      ignoreInitial: true,
-      persistent: false,
-      ignored: /(^|[\/\\])\../,
-      awaitWriteFinish: {
-        stabilityThreshold: 120,
-        pollInterval: 40,
-      },
-    });
+    if (!fs.existsSync(resolvedDiskPath)) return Promise.resolve();
 
-    const ctx: WatcherContext = {
-      folderId: folder.id,
-      folderName: folder.name,
-      diskPath: path.resolve(diskPath),
-      isLocalMediaRoot,
-      watcher,
-      pendingEvents: [],
-      flushTimer: null,
-      flushChain: Promise.resolve(),
-      stopped: false,
-    };
+    const token = { diskPath: resolvedDiskPath, cancelled: false };
+    this.pendingWatcherStarts.set(folder.id, token);
 
-    const scheduleFlush = () => {
-      if (ctx.stopped) return;
-      if (ctx.flushTimer) {
-        clearTimeout(ctx.flushTimer);
-      }
-      ctx.flushTimer = setTimeout(() => {
-        ctx.flushTimer = null;
-        if (ctx.stopped) return;
-        void this.enqueueFlush(ctx);
-      }, this.debounceMs);
-    };
+    const loader = this.chokidarLoader || loadChokidar;
+    return loader()
+      .then((chokidarMod) => {
+        if (token.cancelled || this.pendingWatcherStarts.get(folder.id) !== token) {
+          return;
+        }
+        this.pendingWatcherStarts.delete(folder.id);
+        if (!fs.existsSync(resolvedDiskPath)) return;
 
-    watcher.on('add', (filePath) => {
-      const ext = path.extname(filePath).toLowerCase();
-      if (!SUPPORTED_IMAGE_EXTENSIONS.has(ext)) return;
-      ctx.pendingEvents.push({ kind: 'add', filePath: path.resolve(filePath) });
-      scheduleFlush();
-    });
+        const watchFn =
+          typeof chokidarMod.watch === 'function'
+            ? chokidarMod.watch
+            : chokidarMod.default?.watch;
+        if (typeof watchFn !== 'function') {
+          throw new Error('Chokidar watch() export unavailable');
+        }
 
-    watcher.on('change', (filePath) => {
-      const ext = path.extname(filePath).toLowerCase();
-      if (!SUPPORTED_IMAGE_EXTENSIONS.has(ext)) return;
-      ctx.pendingEvents.push({ kind: 'change', filePath: path.resolve(filePath) });
-      scheduleFlush();
-    });
+        const watcher = watchFn(resolvedDiskPath, {
+          ignoreInitial: true,
+          persistent: false,
+          ignored: /(^|[\/\\])\../,
+          awaitWriteFinish: {
+            stabilityThreshold: 120,
+            pollInterval: 40,
+          },
+        });
 
-    watcher.on('unlink', (filePath) => {
-      const ext = path.extname(filePath).toLowerCase();
-      if (!SUPPORTED_IMAGE_EXTENSIONS.has(ext)) return;
-      ctx.pendingEvents.push({ kind: 'unlink', filePath: path.resolve(filePath) });
-      scheduleFlush();
-    });
+        const ctx: WatcherContext = {
+          folderId: folder.id,
+          folderName: folder.name,
+          diskPath: resolvedDiskPath,
+          isLocalMediaRoot,
+          watcher,
+          pendingEvents: [],
+          flushTimer: null,
+          flushChain: Promise.resolve(),
+          stopped: false,
+        };
 
-    watcher.on('addDir', (dirPath) => {
-      if (path.resolve(dirPath) === ctx.diskPath) return;
-      ctx.pendingEvents.push({ kind: 'addDir', filePath: path.resolve(dirPath) });
-      scheduleFlush();
-    });
+        const scheduleFlush = () => {
+          if (ctx.stopped) return;
+          if (ctx.flushTimer) {
+            clearTimeout(ctx.flushTimer);
+          }
+          ctx.flushTimer = setTimeout(() => {
+            ctx.flushTimer = null;
+            if (ctx.stopped) return;
+            void this.enqueueFlush(ctx);
+          }, this.debounceMs);
+        };
 
-    watcher.on('unlinkDir', (dirPath) => {
-      if (path.resolve(dirPath) === ctx.diskPath) return;
-      ctx.pendingEvents.push({ kind: 'unlinkDir', filePath: path.resolve(dirPath) });
-      scheduleFlush();
-    });
+        watcher.on('add', (filePath) => {
+          const ext = path.extname(filePath).toLowerCase();
+          if (!SUPPORTED_IMAGE_EXTENSIONS.has(ext)) return;
+          const abs = path.resolve(filePath);
+          if (this.isPathSuppressed(abs)) return;
+          ctx.pendingEvents.push({ kind: 'add', filePath: abs });
+          scheduleFlush();
+        });
 
-    watcher.on('error', (err) => {
-      // Prevent unhandled watcher error crashes on transient permissions issues
-      this.emitPermissionDeniedIfNeeded(folder.id, folder.name, ctx.diskPath, err);
-    });
+        watcher.on('change', (filePath) => {
+          const ext = path.extname(filePath).toLowerCase();
+          if (!SUPPORTED_IMAGE_EXTENSIONS.has(ext)) return;
+          const abs = path.resolve(filePath);
+          if (this.isPathSuppressed(abs)) return;
+          ctx.pendingEvents.push({ kind: 'change', filePath: abs });
+          scheduleFlush();
+        });
 
-    this.watchers.set(folder.id, ctx);
+        watcher.on('unlink', (filePath) => {
+          const ext = path.extname(filePath).toLowerCase();
+          if (!SUPPORTED_IMAGE_EXTENSIONS.has(ext)) return;
+          const abs = path.resolve(filePath);
+          if (this.isPathSuppressed(abs)) return;
+          ctx.pendingEvents.push({ kind: 'unlink', filePath: abs });
+          scheduleFlush();
+        });
+
+        watcher.on('addDir', (dirPath) => {
+          const abs = path.resolve(dirPath);
+          if (abs === ctx.diskPath) return;
+          ctx.pendingEvents.push({ kind: 'addDir', filePath: abs });
+          scheduleFlush();
+        });
+
+        watcher.on('unlinkDir', (dirPath) => {
+          const abs = path.resolve(dirPath);
+          if (abs === ctx.diskPath) return;
+          ctx.pendingEvents.push({ kind: 'unlinkDir', filePath: abs });
+          scheduleFlush();
+        });
+
+        watcher.on('error', (err) => {
+          this.emitPermissionDeniedIfNeeded(folder.id, folder.name, ctx.diskPath, err);
+        });
+
+        this.watchers.set(folder.id, ctx);
+      })
+      .catch((err) => {
+        if (this.pendingWatcherStarts.get(folder.id) === token) {
+          this.pendingWatcherStarts.delete(folder.id);
+        }
+        const diagnosis = classifyFilesystemError(resolvedDiskPath, err);
+        if (diagnosis.isPermissionDenied) {
+          this.emitPermissionDeniedIfNeeded(folder.id, folder.name, resolvedDiskPath, err);
+        } else {
+          console.error('[FileSystemSyncService] Failed to start watcher:', err);
+        }
+      });
   }
 
   public stopWatchingFolder(folderId: string): void {
+    const pending = this.pendingWatcherStarts.get(folderId);
+    if (pending) {
+      pending.cancelled = true;
+      this.pendingWatcherStarts.delete(folderId);
+    }
     const ctx = this.watchers.get(folderId);
     if (!ctx) return;
     ctx.stopped = true;
@@ -296,6 +402,10 @@ export class FileSystemSyncService {
   }
 
   public async stopAllWatchers(): Promise<void> {
+    for (const pending of this.pendingWatcherStarts.values()) {
+      pending.cancelled = true;
+    }
+    this.pendingWatcherStarts.clear();
     const entries = Array.from(this.watchers.values());
     this.watchers.clear();
     await Promise.all(

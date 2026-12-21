@@ -56,6 +56,60 @@
   border-color: var(--color-accent);
 }
 
+.selectionToolbar {
+  padding: 6px 16px;
+  background: var(--bg-active);
+  border-bottom: 1px solid var(--color-accent-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: var(--text-sm);
+  flex-shrink: 0;
+}
+
+.selectionCount {
+  font-weight: 600;
+  color: var(--color-accent-text);
+}
+
+.selectionActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.selBtn {
+  padding: 4px 10px;
+  border-radius: var(--radius-md);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  border: 1px solid var(--border-default);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.selBtn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.selBtnDanger {
+  color: var(--color-rose);
+  border-color: rgba(244, 63, 94, 0.35);
+  background: var(--color-rose-soft);
+}
+
+.selBtnDanger:hover {
+  background: var(--color-rose-solid);
+  color: #ffffff;
+}
+
 .scrollArea {
   flex: 1 1 0%;
   overflow-y: auto;

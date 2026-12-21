@@ -1,8 +1,8 @@
 import { LitElement, html, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
-import type { ImageCardItem } from '../../../shared/types/domain.js';
+import type { DetectedImageFormat, ImageCardItem } from '../../../shared/types/domain.js';
 import { renderIcon } from '../../components/Icon/Icon.js';
-import { resolveImageSrc } from '../../services/bridge.js';
+import { platformBridge, resolveImageSrc } from '../../services/bridge.js';
 import { galleryStore } from '../../stores/galleryStore.js';
 import { inspectorStore } from '../../stores/inspectorStore.js';
 import { libraryStore } from '../../stores/libraryStore.js';
@@ -16,9 +16,11 @@ export class ImageInspector extends LitElement {
   @state() private gallerySearchQuery = '';
   @state() private tagInputQuery = '';
   @state() private isResizing = false;
+  @state() private detectedFormatMap: Record<string, DetectedImageFormat> = {};
 
   private resizeStartX = 0;
   private resizeStartWidth = 320;
+  private inFlightFormatKeys = new Set<string>();
 
   private uiState = new StoreController(this, uiStore, (s) => ({
     inspectorWidth: s.inspectorWidth,
@@ -161,6 +163,18 @@ export class ImageInspector extends LitElement {
 
   private handleKeyDown = (e: KeyboardEvent) => {
     if (!inspectorStore.getState().isFullPageOpen) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+    if (this.querySelector('[role="dialog"]')) return;
+
     if (e.key === 'Escape') {
       inspectorStore.getState().closeFullPage();
     } else if (e.key === 'ArrowLeft') {
@@ -173,6 +187,51 @@ export class ImageInspector extends LitElement {
       inspectorStore.getState().toggleFlipH();
     }
   };
+
+  private getFormatCacheKey(img: ImageCardItem): string {
+    return `${img.id}:${img.sizeBytes ?? 0}:${Math.round(img.mtimeMs ?? 0)}`;
+  }
+
+  private ensureFormatDetected(img: ImageCardItem | null): void {
+    if (!img) return;
+    if (img.src.startsWith('blob:') || img.src.startsWith('data:')) return;
+    const cacheKey = this.getFormatCacheKey(img);
+    if (this.detectedFormatMap[cacheKey] || this.inFlightFormatKeys.has(cacheKey)) {
+      return;
+    }
+    this.inFlightFormatKeys.add(cacheKey);
+    void platformBridge
+      .detectImageFormat({
+        id: img.id,
+        absolutePath: img.absolutePath,
+        relativePath: img.relativePath || img.src,
+      })
+      .then((res) => {
+        this.inFlightFormatKeys.delete(cacheKey);
+        if (!this.isConnected) return;
+        this.detectedFormatMap = {
+          ...this.detectedFormatMap,
+          [cacheKey]: res || { format: 'Unknown', source: 'unknown' },
+        };
+      })
+      .catch(() => {
+        this.inFlightFormatKeys.delete(cacheKey);
+        if (!this.isConnected) return;
+        this.detectedFormatMap = {
+          ...this.detectedFormatMap,
+          [cacheKey]: { format: 'Unknown', source: 'unknown' },
+        };
+      });
+  }
+
+  private getDisplayedRealFormat(img: ImageCardItem): string {
+    const cacheKey = this.getFormatCacheKey(img);
+    const detected = this.detectedFormatMap[cacheKey];
+    if (detected?.format) {
+      return detected.format;
+    }
+    return 'Detecting...';
+  }
 
   private getAssignedGalleries(img: ImageCardItem): string[] {
     const fromStore = this.galleryState.value.imageGalleriesMap[img.id];
@@ -345,6 +404,10 @@ export class ImageInspector extends LitElement {
       ? availableGalleryNames.filter((g) => g.toLowerCase().includes(galleryQuery))
       : [];
     const tags = img ? this.getTags(img) : [];
+    if (img && !isCollapsed) {
+      this.ensureFormatDetected(img);
+    }
+    const realFormat = img ? this.getDisplayedRealFormat(img) : '';
 
     return html`
       <aside
@@ -444,6 +507,22 @@ export class ImageInspector extends LitElement {
                         ${renderIcon('expand', '', 15)}
                       </button>
                     </div>
+                  </div>
+                </div>
+
+                <!-- File Properties Section -->
+                <div class="${styles.card}" id="inspector-properties-card">
+                  <div class="${styles.cardHeader}">
+                    <span class="${styles.cardTitleGroup}">
+                      <span class="${styles.accentIcon}">${renderIcon('info', '', 14)}</span>
+                      <span>Properties</span>
+                    </span>
+                  </div>
+                  <div class="${styles.propRow}">
+                    <span class="${styles.propLabel}">Format</span>
+                    <span id="inspector-real-format" class="${styles.propValueMono}">
+                      ${realFormat}
+                    </span>
                   </div>
                 </div>
 

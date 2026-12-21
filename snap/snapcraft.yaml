@@ -1,4 +1,4 @@
-name: hello-world-electron
+name: gallery
 title: Gallery
 version: '1.0.0'
 summary: Local-first desktop image gallery browser
@@ -24,7 +24,7 @@ architectures:
   - build-on: arm64
 
 apps:
-  hello-world-electron:
+  gallery:
     command: bin/launch-gallery
     desktop: share/applications/gallery.desktop
     extensions: [gnome]

@@ -1,7 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 
-export const SNAP_PACKAGE_NAME = 'hello-world-electron';
+export const SNAP_PACKAGE_NAME = 'gallery';
+export const LEGACY_SNAP_PACKAGE_NAMES = ['hello-world-electron'] as const;
 
 export interface ResolvedAppPaths {
   isSnap: boolean;
@@ -14,6 +15,7 @@ export interface ResolvedAppPaths {
 export interface LegacyMigrationResult {
   migratedDb: boolean;
   migratedThumbFiles: number;
+  migratedImageFiles?: number;
   sourceDbPath?: string;
 }
 
@@ -117,10 +119,12 @@ function copyDirectoryMissingFiles(srcDir: string, destDir: string): number {
 export function migrateLegacySnapData(params: {
   targetDbPath: string;
   targetThumbCacheDir: string;
+  targetImagesDir?: string;
   legacyDataDirs: string[];
 }): LegacyMigrationResult {
   let migratedDb = false;
   let migratedThumbFiles = 0;
+  let migratedImageFiles = 0;
   let sourceDbPath: string | undefined;
 
   if (!fs.existsSync(params.targetDbPath)) {
@@ -158,18 +162,63 @@ export function migrateLegacySnapData(params: {
     }
   }
 
-  return { migratedDb, migratedThumbFiles, sourceDbPath };
+  if (params.targetImagesDir) {
+    for (const dir of params.legacyDataDirs) {
+      if (!dir) continue;
+      const candidateImagesDir = path.resolve(dir, 'images');
+      if (candidateImagesDir === path.resolve(params.targetImagesDir)) continue;
+      if (fs.existsSync(candidateImagesDir)) {
+        migratedImageFiles += copyDirectoryMissingFiles(
+          candidateImagesDir,
+          params.targetImagesDir
+        );
+        if (migratedImageFiles > 0) break;
+      }
+    }
+  }
+
+  return { migratedDb, migratedThumbFiles, migratedImageFiles, sourceDbPath };
 }
 
 export function getLegacyLinuxDataDirs(
   userDataDir: string,
   env: NodeJS.ProcessEnv = process.env
 ): string[] {
-  const candidates: string[] = [path.resolve(userDataDir)];
-  const realHome = env.SNAP_REAL_HOME?.trim();
-  if (realHome) {
-    candidates.push(path.join(realHome, '.config', SNAP_PACKAGE_NAME));
+  const resolvedUserData = path.resolve(userDataDir);
+  const candidates: string[] = [];
+
+  if (isRunningInSnap(env)) {
+    candidates.push(resolvedUserData);
   }
+
+  const parentDir = path.dirname(resolvedUserData);
+  for (const legacyName of LEGACY_SNAP_PACKAGE_NAMES) {
+    candidates.push(path.join(parentDir, legacyName));
+  }
+
+  const homeCandidates = [env.SNAP_REAL_HOME?.trim(), env.HOME?.trim()].filter(
+    (h): h is string => Boolean(h)
+  );
+  for (const homeDir of homeCandidates) {
+    for (const legacyName of LEGACY_SNAP_PACKAGE_NAMES) {
+      candidates.push(path.join(homeDir, 'snap', legacyName, 'common'));
+      candidates.push(path.join(homeDir, '.config', legacyName));
+    }
+    candidates.push(path.join(homeDir, '.config', SNAP_PACKAGE_NAME));
+  }
+
+  const xdgConfig = env.XDG_CONFIG_HOME?.trim();
+  if (xdgConfig) {
+    for (const legacyName of LEGACY_SNAP_PACKAGE_NAMES) {
+      candidates.push(path.join(xdgConfig, legacyName));
+    }
+  }
+
+  // Always retain userDataDir itself as a fallback candidate for Snap tests expecting it
+  if (!candidates.includes(resolvedUserData)) {
+    candidates.push(resolvedUserData);
+  }
+
   return Array.from(new Set(candidates));
 }
 

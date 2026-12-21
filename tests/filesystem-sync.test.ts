@@ -52,6 +52,7 @@ describe('FileSystemSyncService & Startup Reconciliation', () => {
     syncService = new FileSystemSyncService();
     syncService.setDatabase(db);
     syncService.setDebounceMs(50);
+    syncService.setChokidarLoader(() => import('chokidar'));
   });
 
   afterEach(async () => {
@@ -163,7 +164,7 @@ describe('FileSystemSyncService & Startup Reconciliation', () => {
     const unsub = syncService.subscribe((ev) => events.push(ev));
 
     await syncService.reconcileFolder(resolvedFolder, db);
-    syncService.startWatchingFolder(resolvedFolder);
+    await syncService.startWatchingFolder(resolvedFolder);
 
     // Give chokidar a moment to attach OS watch descriptors
     await new Promise((r) => setTimeout(r, 150));

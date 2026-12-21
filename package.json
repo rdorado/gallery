@@ -1,5 +1,5 @@
 {
-  "name": "hello-world-electron",
+  "name": "gallery",
   "description": "Gallery is a lightweight, Electron-inspired local media browser designed for viewing, inspecting, and organizing local image collections with high performance and desktop ergonomics.",
   "private": true,
   "version": "1.0.0",

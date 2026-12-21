@@ -41,7 +41,7 @@ describe('Snap Packaging Environment, Persistence & Permission Handling', () => 
     expect(isRunningInSnap({})).toBe(false);
     expect(resolveSnapLaunchFlags({})).toEqual([]);
 
-    const snapEnv = { SNAP: '/snap/hello-world-electron/1', SNAP_NAME: 'hello-world-electron' };
+    const snapEnv = { SNAP: '/snap/gallery/1', SNAP_NAME: 'gallery' };
     expect(isRunningInSnap(snapEnv)).toBe(true);
     expect(resolveSnapLaunchFlags(snapEnv)).toEqual(['no-sandbox', 'disable-dev-shm-usage']);
   });
@@ -54,8 +54,8 @@ describe('Snap Packaging Environment, Persistence & Permission Handling', () => 
       userDataDir,
       isPackaged: true,
       env: {
-        SNAP: '/snap/hello-world-electron/42',
-        SNAP_NAME: 'hello-world-electron',
+        SNAP: '/snap/gallery/42',
+        SNAP_NAME: 'gallery',
         SNAP_USER_COMMON: snapCommon,
       },
     });
@@ -116,19 +116,29 @@ describe('Snap Packaging Environment, Persistence & Permission Handling', () => 
     expect(fs.readFileSync(targetDb, 'utf8')).toBe('newer-snap-db');
   });
 
+  it('discovers legacy hello-world-electron Snap and desktop config dirs during rename migration', () => {
+    const realHome = path.join(tmpRoot, 'real-home');
+    const dirs = getLegacyLinuxDataDirs(path.join(realHome, '.config', 'gallery'), {
+      SNAP_REAL_HOME: realHome,
+      HOME: realHome,
+    });
+    expect(dirs).toContain(path.join(realHome, 'snap', 'hello-world-electron', 'common'));
+    expect(dirs).toContain(path.join(realHome, '.config', 'hello-world-electron'));
+  });
+
   it('classifies EACCES/EPERM errors with actionable Snap interface commands and distinguishes ENOENT', () => {
-    const snapEnv = { SNAP: '/snap/hello-world-electron/1', SNAP_NAME: 'hello-world-electron' };
+    const snapEnv = { SNAP: '/snap/gallery/1', SNAP_NAME: 'gallery' };
     const eacces = Object.assign(new Error('permission denied'), { code: 'EACCES' });
     const enoent = Object.assign(new Error('no such file'), { code: 'ENOENT' });
 
     const removable = classifyFilesystemError('/media/user/USB_DRIVE/Photos', eacces, snapEnv);
     expect(removable.isPermissionDenied).toBe(true);
-    expect(removable.suggestedCommand).toBe('sudo snap connect hello-world-electron:removable-media');
+    expect(removable.suggestedCommand).toBe('sudo snap connect gallery:removable-media');
     expect(removable.message).toContain('removable-media');
 
     const homeDenied = classifyFilesystemError('/home/user/Pictures', eacces, snapEnv);
     expect(homeDenied.isPermissionDenied).toBe(true);
-    expect(homeDenied.suggestedCommand).toBe('sudo snap connect hello-world-electron:home');
+    expect(homeDenied.suggestedCommand).toBe('sudo snap connect gallery:home');
 
     const missing = classifyFilesystemError('/media/user/USB_DRIVE/Photos', enoent, snapEnv);
     expect(missing.isPermissionDenied).toBe(false);

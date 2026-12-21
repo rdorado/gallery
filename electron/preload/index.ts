@@ -61,6 +61,17 @@ const electronAPI: ElectronAPI = {
   setFavorite: (payload) => ipcRenderer.invoke(IPC_CHANNELS.FAVORITES_SET, payload),
 
   processImageTask: (task) => ipcRenderer.invoke(IPC_CHANNELS.WORKER_PROCESS_IMAGE, task),
+
+  pickDestinationFolder: (options) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FILEOPS_PICK_DESTINATION, options),
+  deleteImages: (request) => ipcRenderer.invoke(IPC_CHANNELS.FILEOPS_DELETE_IMAGES, request),
+  copyImages: (request) => ipcRenderer.invoke(IPC_CHANNELS.FILEOPS_COPY_IMAGES, request),
+  cancelFileOperation: (operationId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FILEOPS_CANCEL_OPERATION, operationId),
+  detectImageFormat: (params) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FILEOPS_DETECT_FORMAT, params),
+  getSupportedSaveFormats: () => ipcRenderer.invoke(IPC_CHANNELS.FILEOPS_SUPPORTED_FORMATS),
+  saveImageAs: (request) => ipcRenderer.invoke(IPC_CHANNELS.FILEOPS_SAVE_IMAGE_AS, request),
 };
 
 contextBridge.exposeInMainWorld('electronAPI', electronAPI);

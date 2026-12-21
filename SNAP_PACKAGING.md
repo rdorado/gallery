@@ -1,11 +1,11 @@
 # Ubuntu Snap Packaging Guide
 
-This document covers building, installing, configuring, updating, and uninstalling the **Gallery** (`hello-world-electron`) desktop application as a strictly confined Ubuntu Snap package.
+This document covers building, installing, configuring, updating, and uninstalling the **Gallery** (`gallery`) desktop application as a strictly confined Ubuntu Snap package.
 
 ## Packaging Overview
 
 - **Framework & Build System**: Electron `28.3.3` + `esbuild` + Electron Forge `7.11.2` (`forge.config.cjs`)
-- **Snap Name**: `hello-world-electron`
+- **Snap Name**: `gallery`
 - **Display Name**: `Gallery`
 - **Version**: `1.0.0` (kept in sync with `package.json`)
 - **Base & Extension**: `core22` with `gnome` extension
@@ -47,8 +47,8 @@ What this executes:
 5. Runs `snapcraft pack` and places the resulting `.snap` artifact in `out/snap/`
 
 Expected output path:
-- `amd64`: `./out/snap/hello-world-electron_1.0.0_amd64.snap`
-- `arm64`: `./out/snap/hello-world-electron_1.0.0_arm64.snap`
+- `amd64`: `./out/snap/gallery_1.0.0_amd64.snap`
+- `arm64`: `./out/snap/gallery_1.0.0_arm64.snap`
 
 You can run validation only (without building) via:
 ```bash
@@ -62,7 +62,7 @@ npm run snap:validate
 Install the locally generated Snap (unsigned local builds require `--dangerous`):
 
 ```bash
-sudo snap install ./out/snap/hello-world-electron_1.0.0_amd64.snap --dangerous
+sudo snap install ./out/snap/gallery_1.0.0_amd64.snap --dangerous
 ```
 
 For `arm64`, replace `amd64` with `arm64`.
@@ -83,13 +83,13 @@ The Snap uses **strict confinement** with minimal plugs:
 To browse and monitor images on USB drives, external HDDs/SSDs, or `/mnt` mounts:
 
 ```bash
-sudo snap connect hello-world-electron:removable-media
+sudo snap connect gallery:removable-media
 ```
 
 To verify connected interfaces:
 
 ```bash
-snap connections hello-world-electron
+snap connections gallery
 ```
 
 If access to a folder is denied under Snap confinement, Gallery detects `EACCES`/`EPERM`, preserves existing SQLite index records (it never treats permission denials as deleted files), and displays an in-app notification with the exact `snap connect` command needed.
@@ -99,48 +99,55 @@ If access to a folder is denied under Snap confinement, Gallery detects `EACCES`
 - **Ubuntu Application Launcher**: Open Activities / Show Applications and select **Gallery**.
 - **Terminal**:
   ```bash
-  hello-world-electron
+  gallery
   ```
 
 ## Persistent Data Locations
 
 Under Snap confinement, writable application data is stored in `SNAP_USER_COMMON`, which is **shared across Snap revisions** and never duplicated or wiped on updates:
 
-- **SQLite Database**: `~/snap/hello-world-electron/common/gallery.db` (plus `-wal` and `-shm`)
-- **Thumbnail Cache (WebP)**: `~/snap/hello-world-electron/common/thumb-cache/`
-- **Managed Local Images** (for in-app uploads): `~/snap/hello-world-electron/common/images/`
+- **SQLite Database**: `~/snap/gallery/common/gallery.db` (plus `-wal` and `-shm`)
+- **Thumbnail Cache (WebP)**: `~/snap/gallery/common/thumb-cache/`
+- **Managed Local Images** (for in-app uploads): `~/snap/gallery/common/images/`
 
 ### Legacy Linux Data Migration
 
-On first launch inside Snap, if `~/snap/hello-world-electron/common/gallery.db` does not yet exist, Gallery performs a **non-destructive copy** from legacy locations (if readable), including `-wal`/`-shm` sidecars and missing `thumb-cache` files:
+On first launch after renaming from `hello-world-electron` to `gallery`, if the new data directory does not yet have `gallery.db`, Gallery performs an idempotent **non-destructive copy** from legacy locations (if readable), including `-wal`/`-shm` sidecars and missing `thumb-cache/` and `images/` files:
 - `<userData>/gallery.db`
+- `~/snap/hello-world-electron/common/gallery.db`
 - `~/.config/hello-world-electron/gallery.db`
+- `~/.config/gallery/gallery.db` (when moving into Snap)
 
 Original files are never modified or deleted.
+
+### Startup Notes (Ubuntu Snap)
+
+- `chokidar@6` (ESM-only) is loaded via a native dynamic `import()` inside the Electron CJS main process bundle to prevent `ERR_REQUIRE_ESM` on Electron 28.
+- The launcher (`snap/local/launch-gallery.sh`) strips `canberra-gtk-module` from `GTK_MODULES` to avoid harmless missing-module warnings while keeping strict confinement and GPU acceleration enabled.
 
 ## Updating Through a Newer Local Build
 
 1. Build the new version (`npm run build:snap`).
 2. Reinstall over the existing Snap:
    ```bash
-   sudo snap install ./out/snap/hello-world-electron_<new-version>_amd64.snap --dangerous
+   sudo snap install ./out/snap/gallery_<new-version>_amd64.snap --dangerous
    ```
-Your SQLite database, registered folders, favorites, tags, and cached thumbnails in `~/snap/hello-world-electron/common/` remain intact across upgrades.
+Your SQLite database, registered folders, favorites, tags, and cached thumbnails in `~/snap/gallery/common/` remain intact across upgrades.
 
 ## Uninstallation
 
 Remove the Snap package:
 
 ```bash
-sudo snap remove hello-world-electron
+sudo snap remove gallery
 ```
 
 To avoid deleting your database or thumbnail cache during uninstall, Snap automatically creates a snapshot by default (and `--purge` is **not** recommended unless you intentionally want to erase all app data). Gallery itself never deletes user data during uninstallation or cleanup.
 
 ## Permission Troubleshooting
 
-- **External drive shows "Access denied"**: Run `sudo snap connect hello-world-electron:removable-media` and reopen the folder.
-- **Home folder inaccessible**: Check `snap connections hello-world-electron` and reconnect if needed via `sudo snap connect hello-world-electron:home`.
+- **External drive shows "Access denied"**: Run `sudo snap connect gallery:removable-media` and reopen the folder.
+- **Home folder inaccessible**: Check `snap connections gallery` and reconnect if needed via `sudo snap connect gallery:home`.
 - **External drive unplugged**: Temporarily disconnected drives are not treated as deleted image files; reconnect the drive and trigger a refresh/reconcile to resume syncing.
 - **Network-mounted folders**: Mount them under `~/...` or `/mnt/...` (with `removable-media` connected) so strict confinement allows access.
 

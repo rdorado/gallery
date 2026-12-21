@@ -1,4 +1,9 @@
 import type {
+  CopyImagesRequest,
+  CopyImagesResponse,
+  DeleteImagesRequest,
+  DeleteImagesResponse,
+  DetectedImageFormat,
   DirectoryImportResult,
   FolderItem,
   GalleryImageRelation,
@@ -8,6 +13,9 @@ import type {
   PaginatedImagesQuery,
   PaginatedImagesResult,
   ReconciliationSummary,
+  SaveFormatCapability,
+  SaveImageAsRequest,
+  SaveImageAsResponse,
   SyncEventPayload,
   ThumbnailBatchResponse,
   ThumbnailRequestItem,
@@ -431,6 +439,105 @@ export const platformBridge = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+    });
+  },
+
+  // File operations, real format detection & Save As
+  async pickDestinationFolder(options?: {
+    title?: string;
+    defaultPath?: string;
+  }): Promise<string | null> {
+    if (window.electronAPI?.pickDestinationFolder) {
+      return window.electronAPI.pickDestinationFolder(options);
+    }
+    return null;
+  },
+
+  async deleteImages(request: DeleteImagesRequest): Promise<DeleteImagesResponse> {
+    if (window.electronAPI?.deleteImages) {
+      return window.electronAPI.deleteImages(request);
+    }
+    return fetchJson<DeleteImagesResponse>('/api/fileops/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+    });
+  },
+
+  async copyImages(request: CopyImagesRequest): Promise<CopyImagesResponse> {
+    if (window.electronAPI?.copyImages) {
+      return window.electronAPI.copyImages(request);
+    }
+    return fetchJson<CopyImagesResponse>('/api/fileops/copy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+    });
+  },
+
+  async cancelFileOperation(operationId: string): Promise<void> {
+    if (window.electronAPI?.cancelFileOperation) {
+      await window.electronAPI.cancelFileOperation(operationId);
+      return;
+    }
+    await fetchJson('/api/fileops/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ operationId }),
+    }).catch(() => {});
+  },
+
+  async detectImageFormat(params: {
+    id?: string;
+    absolutePath?: string;
+    relativePath?: string;
+  }): Promise<DetectedImageFormat> {
+    if (window.electronAPI?.detectImageFormat) {
+      return window.electronAPI.detectImageFormat(params);
+    }
+    try {
+      return await fetchJson<DetectedImageFormat>('/api/fileops/detect-format', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+    } catch {
+      return { format: 'Unknown', source: 'unknown' };
+    }
+  },
+
+  async getSupportedSaveFormats(): Promise<SaveFormatCapability[]> {
+    if (window.electronAPI?.getSupportedSaveFormats) {
+      return window.electronAPI.getSupportedSaveFormats();
+    }
+    try {
+      const data = await fetchJson<{ success: boolean; formats: SaveFormatCapability[] }>(
+        '/api/fileops/supported-formats'
+      );
+      return Array.isArray(data.formats) ? data.formats : [];
+    } catch {
+      return [
+        {
+          id: 'original',
+          label: 'Original Format (Lossless Copy)',
+          extension: '',
+          lossy: false,
+          supportsAlpha: true,
+          supportsAnimation: true,
+          available: true,
+        },
+      ];
+    }
+  },
+
+  async saveImageAs(request: SaveImageAsRequest): Promise<SaveImageAsResponse> {
+    if (window.electronAPI?.saveImageAs) {
+      return window.electronAPI.saveImageAs(request);
+    }
+    return fetchJson<SaveImageAsResponse>('/api/fileops/save-as', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
     });
   },
 };

@@ -223,3 +223,122 @@ export interface DirectoryImportResult {
   directFileCount: number;
   images: ImageCardItem[];
 }
+
+export interface FileOpItemRef {
+  id: string;
+  name: string;
+  absolutePath?: string;
+  relativePath?: string;
+  folderId?: string;
+  folderName?: string;
+}
+
+export interface DeleteItemResult {
+  id: string;
+  name: string;
+  path?: string;
+  success: boolean;
+  method?: 'trash' | 'permanent';
+  trashUnavailable?: boolean;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+export interface DeleteImagesRequest {
+  items: FileOpItemRef[];
+  allowPermanent?: boolean;
+}
+
+export interface DeleteImagesResponse {
+  succeeded: DeleteItemResult[];
+  failed: DeleteItemResult[];
+  trashUnavailableCount: number;
+  folders?: FolderItem[];
+}
+
+export type CopyConflictStrategy = 'ask' | 'skip' | 'replace' | 'keep-both' | 'cancel';
+
+export interface CopyConflictInfo {
+  id: string;
+  name: string;
+  sourcePath: string;
+  destinationPath: string;
+  sourceSizeBytes: number;
+  destinationSizeBytes: number;
+}
+
+export interface CopyItemResult {
+  id: string;
+  name: string;
+  sourcePath?: string;
+  destinationPath?: string;
+  status: 'copied' | 'skipped' | 'conflict' | 'failed' | 'cancelled';
+  errorCode?: string;
+  errorMessage?: string;
+  indexedImage?: ImageCardItem;
+}
+
+export interface CopyImagesRequest {
+  items: FileOpItemRef[];
+  destinationDir: string;
+  conflictStrategy: CopyConflictStrategy;
+  operationId?: string;
+  perFileDecisions?: Record<string, 'skip' | 'replace' | 'keep-both' | 'cancel'>;
+}
+
+export interface CopyImagesResponse {
+  cancelled: boolean;
+  destinationDir: string;
+  copied: CopyItemResult[];
+  skipped: CopyItemResult[];
+  conflicts: CopyConflictInfo[];
+  failed: CopyItemResult[];
+  folders?: FolderItem[];
+}
+
+export interface DetectedImageFormat {
+  format: string;
+  mimeType?: string;
+  extension?: string;
+  source: 'magic-bytes' | 'sharp-metadata' | 'unknown';
+  width?: number;
+  height?: number;
+  hasAlpha?: boolean;
+  isAnimated?: boolean;
+  pages?: number;
+}
+
+export interface SaveFormatCapability {
+  id: 'original' | 'jpeg' | 'png' | 'webp' | 'tiff' | 'gif' | 'avif';
+  label: string;
+  extension: string;
+  lossy: boolean;
+  supportsAlpha: boolean;
+  supportsAnimation: boolean;
+  available: boolean;
+}
+
+export interface SaveImageAsRequest {
+  sourceImage: FileOpItemRef;
+  destinationDir: string;
+  fileName: string;
+  outputFormat: SaveFormatCapability['id'];
+  quality?: number;
+  confirmOverwrite?: boolean;
+}
+
+export interface SaveImageAsResponse {
+  success: boolean;
+  cancelled?: boolean;
+  requiresOverwriteConfirmation?: boolean;
+  isOriginalFile?: boolean;
+  destinationPath?: string;
+  outputFormat?: string;
+  sizeBytes?: number;
+  warnings: string[];
+  errorCode?: string;
+  errorMessage?: string;
+  indexedImage?: ImageCardItem;
+  folders?: FolderItem[];
+}
+

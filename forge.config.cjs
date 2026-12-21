@@ -1,5 +1,7 @@
 module.exports = {
   packagerConfig: {
+    name: 'Gallery',
+    executableName: 'gallery',
     icon: './snap/gui/gallery.png',
     asar: {
       unpack: '**/*.{node,so,so.*}',
@@ -30,6 +32,8 @@ module.exports = {
       name: '@electron-forge/maker-deb',
       config: {
         options: {
+          name: 'gallery',
+          productName: 'Gallery',
           maintainer: 'Ruben Dorado <ruben.dorados@gmail.com>',
           homepage: 'https://rubendorado.com',
           icon: './snap/gui/gallery.png',

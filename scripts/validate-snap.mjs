@@ -70,7 +70,7 @@ const desktopRaw = readText('snap/gui/gallery.desktop');
 if (desktopRaw) {
   check(desktopRaw.includes('[Desktop Entry]'), 'gallery.desktop missing [Desktop Entry] header');
   check(desktopRaw.includes('Name=Gallery'), 'gallery.desktop missing Name=Gallery');
-  check(desktopRaw.includes('Exec=hello-world-electron'), 'gallery.desktop missing Exec=hello-world-electron');
+  check(desktopRaw.includes('Exec=gallery'), 'gallery.desktop missing Exec=gallery');
   check(desktopRaw.includes('Icon=${SNAP}/meta/gui/icon.png'), 'gallery.desktop missing Icon=${SNAP}/meta/gui/icon.png');
   check(desktopRaw.includes('Terminal=false'), 'gallery.desktop must set Terminal=false');
   check(desktopRaw.includes('Categories=Graphics;'), 'gallery.desktop must declare Graphics category');

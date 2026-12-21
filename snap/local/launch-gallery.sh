@@ -1,11 +1,17 @@
 #!/bin/sh
 set -e
 
-APP_BIN="$SNAP/app/hello-world-electron"
+APP_BIN="$SNAP/app/gallery"
 
 if [ ! -x "$APP_BIN" ]; then
   echo "Gallery binary not found or not executable: $APP_BIN" >&2
   exit 1
+fi
+
+# Strip canberra-gtk-module if inherited from host GTK_MODULES to avoid harmless GTK+ 2/3 sound module mismatch logs
+if [ -n "${GTK_MODULES:-}" ]; then
+  FILTERED_GTK_MODULES="$(printf '%s' "$GTK_MODULES" | tr ':' '\n' | grep -v '^canberra-gtk-module$' | paste -sd ':' -)"
+  export GTK_MODULES="$FILTERED_GTK_MODULES"
 fi
 
 # Ensure writable persistent directories under SNAP_USER_COMMON exist

@@ -236,7 +236,7 @@ npm run lint
 - **SQLite Database Locations**:
   - **Web Preview / Development**: `./gallery.db` (plus `-wal` and `-shm` files in project root).
   - **Test Suite (`NODE_ENV=test`)**: `./gallery.test.db`.
-  - **Electron Desktop**: `<app.getPath('userData')>/gallery.db` (e.g., `~/.config/hello-world-electron/gallery.db` on Linux, `~/Library/Application Support/hello-world-electron/gallery.db` on macOS, `%APPDATA%/hello-world-electron/gallery.db` on Windows).
+  - **Electron Desktop**: `<app.getPath('userData')>/gallery.db` (e.g., `~/.config/gallery/gallery.db` or `~/snap/gallery/common/gallery.db` on Linux, `~/Library/Application Support/gallery/gallery.db` on macOS, `%APPDATA%/gallery/gallery.db` on Windows). Existing `hello-world-electron` data is copied non-destructively on first launch.
 - **Resetting Database State**:
   - In Web Preview / API mode, `POST http://localhost:3000/api/reset-db` clears tables cleanly.
   - Or delete `gallery.db*` while the app is stopped; `src/shared/database/db.ts` recreates tables automatically on next startup (`CREATE TABLE IF NOT EXISTS ...`).

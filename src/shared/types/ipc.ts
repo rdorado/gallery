@@ -1,4 +1,9 @@
 import type {
+  CopyImagesRequest,
+  CopyImagesResponse,
+  DeleteImagesRequest,
+  DeleteImagesResponse,
+  DetectedImageFormat,
   DirectoryImportResult,
   FavoriteRecord,
   FolderItem,
@@ -9,6 +14,9 @@ import type {
   PaginatedImagesQuery,
   PaginatedImagesResult,
   ReconciliationSummary,
+  SaveFormatCapability,
+  SaveImageAsRequest,
+  SaveImageAsResponse,
   SyncEventPayload,
   ThumbnailBatchResponse,
   ThumbnailRequestItem,
@@ -122,4 +130,13 @@ export interface ElectronAPI {
 
   // Worker & Processing Graph bridge
   processImageTask?: (task: ImageProcessTask) => Promise<ImageProcessResult>;
+
+  // File management, format detection & Save As
+  pickDestinationFolder?: (options?: { title?: string; defaultPath?: string }) => Promise<string | null>;
+  deleteImages?: (request: DeleteImagesRequest) => Promise<DeleteImagesResponse>;
+  copyImages?: (request: CopyImagesRequest) => Promise<CopyImagesResponse>;
+  cancelFileOperation?: (operationId: string) => Promise<void>;
+  detectImageFormat?: (params: { id?: string; absolutePath?: string; relativePath?: string }) => Promise<DetectedImageFormat>;
+  getSupportedSaveFormats?: () => Promise<SaveFormatCapability[]>;
+  saveImageAs?: (request: SaveImageAsRequest) => Promise<SaveImageAsResponse>;
 }

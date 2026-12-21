@@ -54,6 +54,10 @@ export class GalleryDataService {
     }
   }
 
+  public emitSyncEvent(payload: SyncEventPayload): void {
+    this.broadcast(payload);
+  }
+
   public subscribeSyncEvents(listener: SyncListener): () => void {
     this.ensureForwardingSubscriptions();
     this.listeners.add(listener);

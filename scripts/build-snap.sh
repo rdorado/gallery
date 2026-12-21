@@ -34,7 +34,7 @@ case "$TARGET_ARCH" in
 esac
 npx electron-forge package --platform=linux --arch="$FORGE_ARCH"
 
-PACKAGED_DIR="out/hello-world-electron-linux-${FORGE_ARCH}"
+PACKAGED_DIR="out/Gallery-linux-${FORGE_ARCH}"
 if [ ! -d "$PACKAGED_DIR" ]; then
   echo "Expected Electron Forge output directory not found: $PACKAGED_DIR" >&2
   exit 1
@@ -91,4 +91,4 @@ echo ""
 echo "Install locally:"
 echo "  sudo snap install ./out/snap/$(basename "$(ls -1t out/snap/*.snap | head -n1)") --dangerous"
 echo "Connect removable media interface (for external USB/HDD/SSD drives):"
-echo "  sudo snap connect hello-world-electron:removable-media"
+echo "  sudo snap connect gallery:removable-media"

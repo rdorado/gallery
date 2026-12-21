@@ -2,9 +2,12 @@ import { LitElement, html, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import type { ImageCardItem } from '../../../shared/types/domain.js';
 import { renderIcon } from '../../components/Icon/Icon.js';
-import { resolveImageSrc } from '../../services/bridge.js';
+import '../../components/FileOpsDialog/FileOpsDialog.js';
+import type { ActiveFileOpsDialog } from '../../components/FileOpsDialog/FileOpsDialog.js';
+import { platformBridge, resolveImageSrc } from '../../services/bridge.js';
 import { inspectorStore } from '../../stores/inspectorStore.js';
 import { libraryStore } from '../../stores/libraryStore.js';
+import { selectionStore } from '../../stores/selectionStore.js';
 import { StoreController } from '../../stores/storeController.js';
 import styles from './ImageInspector.module.css';
 
@@ -12,12 +15,15 @@ import styles from './ImageInspector.module.css';
 export class LightboxModal extends LitElement {
   @state() private isPanning = false;
   @state() private isImageOversized = false;
+  @state() private dialogState: ActiveFileOpsDialog = null;
 
   private panStartX = 0;
   private panStartY = 0;
   private initialPanX = 0;
   private initialPanY = 0;
   private dragMoved = false;
+  private pendingSaveSource: ImageCardItem | null = null;
+  private pendingDeleteTarget: ImageCardItem | null = null;
 
   private inspectorState = new StoreController(this, inspectorStore, (s) => ({
     selectedImage: s.selectedImage,
@@ -123,6 +129,235 @@ export class LightboxModal extends LitElement {
       inspectorStore.getState().zoomIn();
     } else if (e.deltaY > 0) {
       inspectorStore.getState().zoomOut();
+    }
+  };
+
+  private async handleToggleFavorite(img: ImageCardItem, e: Event) {
+    e.stopPropagation();
+    const nextFav = !img.isFavorite;
+    inspectorStore.setState({ selectedImage: { ...img, isFavorite: nextFav } });
+    window.dispatchEvent(
+      new CustomEvent('toggle-favorite', {
+        detail: { imageId: img.id, isFavorite: nextFav, image: img },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await libraryStore.getState().toggleFavorite(img.id, nextFav, img);
+  }
+
+  private openDeleteDialog(img: ImageCardItem) {
+    this.pendingDeleteTarget = img;
+    this.dialogState = {
+      mode: 'delete',
+      names: [img.name],
+    };
+  }
+
+  private async executeDelete(allowPermanent: boolean) {
+    const target = this.pendingDeleteTarget;
+    if (!target) {
+      this.dialogState = null;
+      return;
+    }
+
+    this.dialogState = {
+      mode: 'delete',
+      names: [target.name],
+      trashUnavailable: allowPermanent,
+      isBusy: true,
+    };
+
+    try {
+      const beforeList = [...libraryStore.getState().allImages];
+      const deletedIdx = beforeList.findIndex((i) => i.id === target.id);
+
+      const res = await platformBridge.deleteImages({
+        items: [
+          {
+            id: target.id,
+            name: target.name,
+            absolutePath: target.absolutePath,
+            relativePath: target.relativePath || target.src,
+            folderId: target.folderId,
+            folderName: target.folderName,
+          },
+        ],
+        allowPermanent,
+      });
+
+      if (!allowPermanent && res.trashUnavailableCount > 0) {
+        const msg = res.failed.find((f) => f.trashUnavailable)?.errorMessage;
+        this.dialogState = {
+          mode: 'delete',
+          names: [target.name],
+          trashUnavailable: true,
+          errorMessage: msg,
+        };
+        return;
+      }
+
+      this.dialogState = null;
+      this.pendingDeleteTarget = null;
+
+      if (res.succeeded.length > 0) {
+        selectionStore.getState().removeIds([target.id]);
+        libraryStore.getState().applySyncEvent({ type: 'file-deleted', imageId: target.id });
+        if (Array.isArray(res.folders)) {
+          libraryStore.getState().setFolders(res.folders);
+        }
+
+        const remaining = libraryStore.getState().allImages;
+        if (remaining.length === 0) {
+          inspectorStore.getState().resetInspector();
+        } else {
+          const nextIdx = Math.min(Math.max(0, deletedIdx), remaining.length - 1);
+          inspectorStore.getState().selectImage(remaining[nextIdx], false);
+        }
+
+        libraryStore
+          .getState()
+          .showNotification(
+            allowPermanent
+              ? `Permanently deleted "${target.name}".`
+              : `Moved "${target.name}" to Trash.`
+          );
+      } else {
+        const errMsg = res.failed[0]?.errorMessage || 'Unknown error';
+        libraryStore.getState().showNotification(`Could not delete "${target.name}": ${errMsg}`);
+      }
+    } catch (err) {
+      this.dialogState = null;
+      this.pendingDeleteTarget = null;
+      libraryStore
+        .getState()
+        .showNotification(`Delete failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  private getParentDir(filePath?: string): string {
+    if (!filePath) return '';
+    const idx = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
+    return idx > 0 ? filePath.slice(0, idx) : '';
+  }
+
+  private async openSaveAsDialog(img: ImageCardItem) {
+    this.pendingSaveSource = img;
+    const [formats, detected] = await Promise.all([
+      platformBridge.getSupportedSaveFormats(),
+      platformBridge.detectImageFormat({
+        id: img.id,
+        absolutePath: img.absolutePath,
+        relativePath: img.relativePath || img.src,
+      }),
+    ]);
+
+    this.dialogState = {
+      mode: 'save-as',
+      sourceName: img.name,
+      sourceFormat: detected.format,
+      sourceHasAlpha: detected.hasAlpha,
+      sourceIsAnimated: detected.isAnimated,
+      defaultDir: this.getParentDir(img.absolutePath),
+      formats,
+    };
+  }
+
+  private async executeSaveAs(detail: {
+    destinationDir: string;
+    fileName: string;
+    outputFormat: 'original' | 'jpeg' | 'png' | 'webp' | 'tiff' | 'gif' | 'avif';
+    quality: number;
+    confirmOverwrite: boolean;
+  }) {
+    const img = this.pendingSaveSource;
+    if (!img || this.dialogState?.mode !== 'save-as') return;
+
+    this.dialogState = {
+      ...this.dialogState,
+      isBusy: true,
+      errorMessage: undefined,
+    };
+
+    try {
+      const res = await platformBridge.saveImageAs({
+        sourceImage: {
+          id: img.id,
+          name: img.name,
+          absolutePath: img.absolutePath,
+          relativePath: img.relativePath || img.src,
+          folderId: img.folderId,
+          folderName: img.folderName,
+        },
+        destinationDir: detail.destinationDir,
+        fileName: detail.fileName,
+        outputFormat: detail.outputFormat,
+        quality: detail.quality,
+        confirmOverwrite: detail.confirmOverwrite,
+      });
+
+      if (res.requiresOverwriteConfirmation) {
+        this.dialogState = {
+          ...this.dialogState,
+          isBusy: false,
+          requiresOverwriteConfirmation: true,
+          isOriginalFile: res.isOriginalFile,
+          existingPath: res.destinationPath,
+          warnings: res.warnings,
+        };
+        return;
+      }
+
+      if (!res.success) {
+        this.dialogState = {
+          ...this.dialogState,
+          isBusy: false,
+          errorMessage: res.errorMessage || 'Failed to save image.',
+          warnings: res.warnings,
+        };
+        return;
+      }
+
+      if (Array.isArray(res.folders)) {
+        libraryStore.getState().setFolders(res.folders);
+      }
+      if (res.indexedImage) {
+        libraryStore.getState().applySyncEvent({
+          type: 'file-added',
+          folderId: res.indexedImage.folderId,
+          image: res.indexedImage,
+        });
+      }
+
+      this.dialogState = null;
+      this.pendingSaveSource = null;
+      libraryStore
+        .getState()
+        .showNotification(`Saved image to ${res.destinationPath || detail.destinationDir}`);
+    } catch (err) {
+      if (this.dialogState?.mode === 'save-as') {
+        this.dialogState = {
+          ...this.dialogState,
+          isBusy: false,
+          errorMessage: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+  }
+
+  private handleBrowseSaveDir = async (
+    e: CustomEvent<{ mode: string; currentPath?: string }>
+  ) => {
+    if (e.detail.mode !== 'save-as' || this.dialogState?.mode !== 'save-as') return;
+    const picked = await platformBridge.pickDestinationFolder({
+      title: 'Select Save Destination',
+      defaultPath: e.detail.currentPath || undefined,
+    });
+    if (picked && this.dialogState?.mode === 'save-as') {
+      this.dialogState = {
+        ...this.dialogState,
+        defaultDir: picked,
+      };
     }
   };
 
@@ -241,6 +476,34 @@ export class LightboxModal extends LitElement {
               </button>
             </div>
 
+            <div class="${styles.controlGroup}">
+              <button
+                id="full-favorite-btn"
+                class="${styles.toolBtn} ${img.isFavorite ? styles.toolBtnFavActive : ''}"
+                title="${img.isFavorite ? 'Remove Favorite' : 'Add Favorite'}"
+                @click=${(e: Event) => void this.handleToggleFavorite(img, e)}
+              >
+                ${renderIcon('star', '', 15)}
+              </button>
+              <button
+                id="full-save-as-btn"
+                class="${styles.toolBtn}"
+                title="Save As..."
+                @click=${() => void this.openSaveAsDialog(img)}
+              >
+                ${renderIcon('save', '', 15)}
+                <span>Save As</span>
+              </button>
+              <button
+                id="full-delete-btn"
+                class="${styles.toolBtn} ${styles.toolBtnDanger}"
+                title="Delete Image"
+                @click=${() => this.openDeleteDialog(img)}
+              >
+                ${renderIcon('trash', '', 15)}
+              </button>
+            </div>
+
             <button
               id="close-full-page-btn"
               class="${styles.closeModalBtn}"
@@ -312,6 +575,30 @@ export class LightboxModal extends LitElement {
             ${renderIcon('chevron-right', '', 22)}
           </button>
         </div>
+
+        <file-ops-dialog
+          .dialogState=${this.dialogState}
+          @dialog-cancel=${() => {
+            this.dialogState = null;
+            this.pendingDeleteTarget = null;
+            this.pendingSaveSource = null;
+          }}
+          @delete-confirm=${(e: CustomEvent<{ allowPermanent: boolean }>) => {
+            void this.executeDelete(Boolean(e.detail?.allowPermanent));
+          }}
+          @browse-destination=${this.handleBrowseSaveDir}
+          @save-as-submit=${(
+            e: CustomEvent<{
+              destinationDir: string;
+              fileName: string;
+              outputFormat: 'original' | 'jpeg' | 'png' | 'webp' | 'tiff' | 'gif' | 'avif';
+              quality: number;
+              confirmOverwrite: boolean;
+            }>
+          ) => {
+            void this.executeSaveAs(e.detail);
+          }}
+        ></file-ops-dialog>
       </div>
     `;
   }

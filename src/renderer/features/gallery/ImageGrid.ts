@@ -10,6 +10,8 @@ import type {
   ViewMode,
 } from '../../../shared/types/domain.js';
 import { renderIcon } from '../../components/Icon/Icon.js';
+import '../../components/FileOpsDialog/FileOpsDialog.js';
+import type { ActiveFileOpsDialog } from '../../components/FileOpsDialog/FileOpsDialog.js';
 import {
   platformBridge,
   resolveImageSrc,
@@ -21,6 +23,7 @@ import { normalizeSubfolderPath } from '../../../shared/utils/pathUtils.js';
 import { galleryStore } from '../../stores/galleryStore.js';
 import { inspectorStore } from '../../stores/inspectorStore.js';
 import { libraryStore } from '../../stores/libraryStore.js';
+import { selectionStore } from '../../stores/selectionStore.js';
 import { StoreController } from '../../stores/storeController.js';
 import { uiStore } from '../../stores/uiStore.js';
 import styles from './ImageGrid.module.css';
@@ -47,6 +50,26 @@ export class ImageGrid extends LitElement {
   @state() private viewportScrollTop = 0;
   @state() private viewportHeight = 0;
   @state() private containerWidth = 0;
+  @state() private dialogState: ActiveFileOpsDialog = null;
+
+  private pendingCopyContext: {
+    items: ImageCardItem[];
+    destinationDir: string;
+    conflicts: Array<{
+      id: string;
+      name: string;
+      sourcePath: string;
+      destinationPath: string;
+      sourceSizeBytes: number;
+      destinationSizeBytes: number;
+    }>;
+    decisions: Record<string, 'skip' | 'replace' | 'keep-both' | 'cancel'>;
+    copiedCount: number;
+    skippedCount: number;
+    failedCount: number;
+  } | null = null;
+  private pendingDeleteItems: ImageCardItem[] = [];
+  private lastDisplayedImages: ImageCardItem[] = [];
 
   private scrollContainer: HTMLElement | null = null;
   private resizeObserver: ResizeObserver | null = null;
@@ -100,6 +123,10 @@ export class ImageGrid extends LitElement {
     selectedImageId: s.selectedImage?.id ?? null,
   }));
 
+  private selectionState = new StoreController(this, selectionStore, (s) => ({
+    selectedIds: s.selectedIds,
+  }));
+
   protected createRenderRoot() {
     return this;
   }
@@ -126,6 +153,7 @@ export class ImageGrid extends LitElement {
     window.addEventListener('search-query-changed', this.handleSearchQueryChanged as EventListener);
     window.addEventListener('tag-filter-changed', this.handleTagFilterChanged as EventListener);
     window.addEventListener('image-tags-updated', this.handleImageTagsUpdated);
+    window.addEventListener('keydown', this.handleGridKeyDown);
 
     this.unsubSyncEvents = platformBridge.onSyncEvent((event) => {
       if (event.type === 'permission-denied' && event.errorMessage) {
@@ -136,6 +164,9 @@ export class ImageGrid extends LitElement {
         this.failedThumbnailIds.delete(event.imageId);
       }
       libraryStore.getState().applySyncEvent(event);
+      if (event.type === 'file-deleted' && event.imageId) {
+        selectionStore.getState().removeIds([event.imageId]);
+      }
       if (
         (event.type === 'file-modified' || event.type === 'file-renamed') &&
         event.image &&
@@ -176,6 +207,7 @@ export class ImageGrid extends LitElement {
     );
     window.removeEventListener('tag-filter-changed', this.handleTagFilterChanged as EventListener);
     window.removeEventListener('image-tags-updated', this.handleImageTagsUpdated);
+    window.removeEventListener('keydown', this.handleGridKeyDown);
 
     this.unsubSyncEvents?.();
     this.unsubSyncEvents = null;
@@ -434,6 +466,7 @@ export class ImageGrid extends LitElement {
       libraryStore.getState().clearImagesForNavigation();
     }
 
+    selectionStore.getState().clear();
     if (this.scrollContainer) {
       this.scrollContainer.scrollTop = 0;
     }
@@ -1009,8 +1042,59 @@ export class ImageGrid extends LitElement {
     }
   }
 
-  private selectCard(image: ImageCardItem) {
-    inspectorStore.getState().selectImage(image, true);
+  private isTextInputTarget(target: EventTarget | null): boolean {
+    if (!target || !(target instanceof HTMLElement)) return false;
+    const tag = target.tagName;
+    return (
+      tag === 'INPUT' ||
+      tag === 'TEXTAREA' ||
+      tag === 'SELECT' ||
+      target.isContentEditable
+    );
+  }
+
+  private handleGridKeyDown = (e: KeyboardEvent) => {
+    if (this.isTextInputTarget(e.target)) return;
+    if (inspectorStore.getState().isFullPageOpen || this.dialogState) return;
+
+    const isMod = e.ctrlKey || e.metaKey;
+    if (isMod && (e.key === 'a' || e.key === 'A')) {
+      if (this.lastDisplayedImages.length === 0) return;
+      e.preventDefault();
+      selectionStore.getState().selectAll(this.lastDisplayedImages.map((img) => img.id));
+      return;
+    }
+
+    if (e.key === 'Escape') {
+      if (selectionStore.getState().selectedIds.length > 0) {
+        e.preventDefault();
+        selectionStore.getState().clear();
+      }
+      return;
+    }
+
+    if (e.key === 'Delete' && selectionStore.getState().selectedIds.length > 0) {
+      e.preventDefault();
+      this.openDeleteSelectedDialog();
+    }
+  };
+
+  private selectCard(image: ImageCardItem, e?: MouseEvent) {
+    const orderedIds = this.lastDisplayedImages.map((i) => i.id);
+    const isCtrlOrCmd = Boolean(e && (e.ctrlKey || e.metaKey));
+    const isShift = Boolean(e && e.shiftKey);
+
+    if (isShift) {
+      selectionStore.getState().selectRange(image.id, orderedIds, isCtrlOrCmd);
+      inspectorStore.getState().selectImage(image, false);
+    } else if (isCtrlOrCmd) {
+      selectionStore.getState().toggle(image.id);
+      inspectorStore.getState().selectImage(image, false);
+    } else {
+      selectionStore.getState().selectOnly(image.id);
+      inspectorStore.getState().selectImage(image, true);
+    }
+
     window.dispatchEvent(
       new CustomEvent('image-selected', {
         detail: { image },
@@ -1019,6 +1103,303 @@ export class ImageGrid extends LitElement {
       })
     );
   }
+
+  private getSelectedImages(): ImageCardItem[] {
+    const selectedSet = new Set(selectionStore.getState().selectedIds);
+    return this.lastDisplayedImages.filter((img) => selectedSet.has(img.id));
+  }
+
+  private openDeleteSelectedDialog() {
+    const selected = this.getSelectedImages();
+    if (selected.length === 0) return;
+    this.pendingDeleteItems = selected;
+    this.dialogState = {
+      mode: 'delete',
+      names: selected.map((img) => img.name),
+    };
+  }
+
+  private async executeDeleteSelected(allowPermanent: boolean) {
+    const items = this.pendingDeleteItems;
+    if (items.length === 0) {
+      this.dialogState = null;
+      return;
+    }
+
+    this.dialogState = {
+      mode: 'delete',
+      names: items.map((i) => i.name),
+      trashUnavailable: allowPermanent,
+      isBusy: true,
+    };
+
+    try {
+      const res = await platformBridge.deleteImages({
+        items: items.map((i) => ({
+          id: i.id,
+          name: i.name,
+          absolutePath: i.absolutePath,
+          relativePath: i.relativePath || i.src,
+          folderId: i.folderId,
+          folderName: i.folderName,
+        })),
+        allowPermanent,
+      });
+
+      const succeededIds = res.succeeded.map((s) => s.id);
+      if (succeededIds.length > 0) {
+        const succeededSet = new Set(succeededIds);
+        selectionStore.getState().removeIds(succeededSet);
+        for (const id of succeededIds) {
+          libraryStore.getState().applySyncEvent({ type: 'file-deleted', imageId: id });
+        }
+        const selectedInsp = inspectorStore.getState().selectedImage;
+        if (selectedInsp && succeededSet.has(selectedInsp.id)) {
+          inspectorStore.getState().resetInspector();
+        }
+        if (Array.isArray(res.folders)) {
+          libraryStore.getState().setFolders(res.folders);
+        }
+      }
+
+      if (!allowPermanent && res.trashUnavailableCount > 0) {
+        const remainingItems = items.filter((item) =>
+          res.failed.some((f) => f.id === item.id && f.trashUnavailable)
+        );
+        if (remainingItems.length > 0) {
+          this.pendingDeleteItems = remainingItems;
+          const firstMsg = res.failed.find((f) => f.trashUnavailable)?.errorMessage;
+          this.dialogState = {
+            mode: 'delete',
+            names: remainingItems.map((i) => i.name),
+            trashUnavailable: true,
+            errorMessage: firstMsg,
+          };
+          return;
+        }
+      }
+
+      this.dialogState = null;
+      this.pendingDeleteItems = [];
+
+      if (res.failed.length > 0 && res.succeeded.length > 0) {
+        libraryStore
+          .getState()
+          .showNotification(
+            `Deleted ${res.succeeded.length} item(s). ${res.failed.length} failed: ${res.failed[0].errorMessage || 'Error'}`
+          );
+      } else if (res.failed.length > 0) {
+        libraryStore
+          .getState()
+          .showNotification(
+            `Failed to delete ${res.failed.length} item(s): ${res.failed[0].errorMessage || 'Error'}`
+          );
+      } else if (res.succeeded.length > 0) {
+        libraryStore
+          .getState()
+          .showNotification(
+            allowPermanent
+              ? `Permanently deleted ${res.succeeded.length} item(s).`
+              : `Moved ${res.succeeded.length} item(s) to Trash.`
+          );
+      }
+    } catch (err) {
+      this.dialogState = null;
+      this.pendingDeleteItems = [];
+      libraryStore
+        .getState()
+        .showNotification(
+          `Delete failed: ${err instanceof Error ? err.message : String(err)}`
+        );
+    }
+  }
+
+  private async openCopySelectedDialog() {
+    const selected = this.getSelectedImages();
+    if (selected.length === 0) return;
+
+    const picked = await platformBridge.pickDestinationFolder({
+      title: `Copy ${selected.length} ${selected.length === 1 ? 'Image' : 'Images'} to Folder`,
+    });
+    if (picked) {
+      await this.executeCopyBatch(selected, picked, {});
+      return;
+    }
+
+    this.pendingCopyContext = {
+      items: selected,
+      destinationDir: '',
+      conflicts: [],
+      decisions: {},
+      copiedCount: 0,
+      skippedCount: 0,
+      failedCount: 0,
+    };
+    this.dialogState = {
+      mode: 'copy-destination',
+      itemCount: selected.length,
+      destinationDir: '',
+    };
+  }
+
+  private async executeCopyBatch(
+    items: ImageCardItem[],
+    destinationDir: string,
+    perFileDecisions: Record<string, 'skip' | 'replace' | 'keep-both' | 'cancel'>,
+    conflictStrategy: 'ask' | 'skip' | 'replace' | 'keep-both' | 'cancel' = 'ask'
+  ) {
+    try {
+      const res = await platformBridge.copyImages({
+        items: items.map((i) => ({
+          id: i.id,
+          name: i.name,
+          absolutePath: i.absolutePath,
+          relativePath: i.relativePath || i.src,
+          folderId: i.folderId,
+          folderName: i.folderName,
+        })),
+        destinationDir,
+        conflictStrategy,
+        perFileDecisions,
+      });
+
+      if (Array.isArray(res.folders)) {
+        libraryStore.getState().setFolders(res.folders);
+      }
+      for (const c of res.copied) {
+        if (c.indexedImage) {
+          libraryStore.getState().applySyncEvent({
+            type: 'file-added',
+            folderId: c.indexedImage.folderId,
+            image: c.indexedImage,
+          });
+        }
+      }
+
+      const prev = this.pendingCopyContext;
+      const copiedCount = (prev?.copiedCount || 0) + res.copied.length;
+      const skippedCount = (prev?.skippedCount || 0) + res.skipped.length;
+      const failedCount = (prev?.failedCount || 0) + res.failed.length;
+
+      if (res.conflicts.length > 0 && !res.cancelled) {
+        const conflictItems = items.filter((item) =>
+          res.conflicts.some((cf) => cf.id === item.id)
+        );
+        this.pendingCopyContext = {
+          items: conflictItems,
+          destinationDir,
+          conflicts: res.conflicts,
+          decisions: {},
+          copiedCount,
+          skippedCount,
+          failedCount,
+        };
+        this.dialogState = {
+          mode: 'copy-conflict',
+          conflict: res.conflicts[0],
+          remainingCount: res.conflicts.length,
+          destinationDir,
+        };
+        return;
+      }
+
+      this.pendingCopyContext = null;
+      this.dialogState = null;
+
+      if (res.cancelled) {
+        libraryStore
+          .getState()
+          .showNotification(
+            `Copy cancelled. ${copiedCount} copied, ${skippedCount} skipped.`
+          );
+      } else if (failedCount > 0) {
+        const firstErr = res.failed[0]?.errorMessage || 'Error';
+        libraryStore
+          .getState()
+          .showNotification(
+            `Copied ${copiedCount}, skipped ${skippedCount}, failed ${failedCount}: ${firstErr}`
+          );
+      } else {
+        libraryStore
+          .getState()
+          .showNotification(
+            `Copied ${copiedCount} item(s)${skippedCount > 0 ? `, skipped ${skippedCount}` : ''}.`
+          );
+      }
+    } catch (err) {
+      this.pendingCopyContext = null;
+      this.dialogState = null;
+      libraryStore
+        .getState()
+        .showNotification(`Copy failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  private handleCopyConflictChoice = (
+    e: CustomEvent<{
+      conflictId: string;
+      action: 'skip' | 'replace' | 'keep-both' | 'cancel';
+      applyToAll: boolean;
+    }>
+  ) => {
+    const ctx = this.pendingCopyContext;
+    if (!ctx) {
+      this.dialogState = null;
+      return;
+    }
+
+    const { conflictId, action, applyToAll } = e.detail;
+    if (action === 'cancel') {
+      const copied = ctx.copiedCount;
+      const skipped = ctx.skippedCount;
+      this.pendingCopyContext = null;
+      this.dialogState = null;
+      libraryStore
+        .getState()
+        .showNotification(`Copy cancelled. ${copied} copied, ${skipped} skipped.`);
+      return;
+    }
+
+    if (applyToAll) {
+      const decisions = { ...ctx.decisions };
+      for (const cf of ctx.conflicts) {
+        decisions[cf.id] = action;
+      }
+      this.dialogState = null;
+      void this.executeCopyBatch(ctx.items, ctx.destinationDir, decisions, action);
+      return;
+    }
+
+    const nextDecisions = { ...ctx.decisions, [conflictId]: action };
+    const remaining = ctx.conflicts.filter((c) => !nextDecisions[c.id]);
+    if (remaining.length > 0) {
+      this.pendingCopyContext = { ...ctx, decisions: nextDecisions };
+      this.dialogState = {
+        mode: 'copy-conflict',
+        conflict: remaining[0],
+        remainingCount: remaining.length,
+        destinationDir: ctx.destinationDir,
+      };
+      return;
+    }
+
+    this.dialogState = null;
+    void this.executeCopyBatch(ctx.items, ctx.destinationDir, nextDecisions, 'ask');
+  };
+
+  private handleBrowseDestination = async (
+    e: CustomEvent<{ mode: string; currentPath?: string }>
+  ) => {
+    const picked = await platformBridge.pickDestinationFolder({
+      defaultPath: e.detail.currentPath || undefined,
+    });
+    if (picked && e.detail.mode === 'copy-destination' && this.dialogState?.mode === 'copy-destination') {
+      this.dialogState = {
+        ...this.dialogState,
+        destinationDir: picked,
+      };
+    }
+  };
 
   private openCardFullPage(image: ImageCardItem) {
     inspectorStore.getState().selectImage(image, false);
@@ -1110,6 +1491,11 @@ export class ImageGrid extends LitElement {
       sortOption: ui.sortOption,
     });
 
+    this.lastDisplayedImages = displayed;
+    const selectedIds = this.selectionState.value.selectedIds;
+    const validIdSet = new Set(displayed.map((i) => i.id));
+    const visibleSelectedCount = selectedIds.filter((id) => validIdSet.has(id)).length;
+
     return html`
       <main class="${styles.main}">
         <div class="${styles.subheader}">
@@ -1141,6 +1527,45 @@ export class ImageGrid extends LitElement {
           </div>
         </div>
 
+        ${visibleSelectedCount > 0
+          ? html`
+              <div id="selection-toolbar" class="${styles.selectionToolbar}">
+                <span id="selection-count-label" class="${styles.selectionCount}">
+                  ${visibleSelectedCount} selected
+                </span>
+                <div class="${styles.selectionActions}">
+                  <button
+                    type="button"
+                    id="selection-copy-btn"
+                    class="${styles.selBtn}"
+                    @click=${() => void this.openCopySelectedDialog()}
+                  >
+                    ${renderIcon('copy', '', 13)}
+                    <span>Copy</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="selection-delete-btn"
+                    class="${styles.selBtn} ${styles.selBtnDanger}"
+                    @click=${() => this.openDeleteSelectedDialog()}
+                  >
+                    ${renderIcon('trash', '', 13)}
+                    <span>Delete</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="selection-clear-btn"
+                    class="${styles.selBtn}"
+                    @click=${() => selectionStore.getState().clear()}
+                  >
+                    ${renderIcon('close', '', 13)}
+                    <span>Clear</span>
+                  </button>
+                </div>
+              </div>
+            `
+          : nothing}
+
         <div id="gallery-scroll-area" class="${styles.scrollArea} custom-scrollbar">
           ${displayed.length === 0
             ? html`
@@ -1161,6 +1586,25 @@ export class ImageGrid extends LitElement {
             ? html`<div class="${styles.paginationHint}">Loading more images...</div>`
             : nothing}
         </div>
+
+        <file-ops-dialog
+          .dialogState=${this.dialogState}
+          @dialog-cancel=${() => {
+            this.dialogState = null;
+            this.pendingCopyContext = null;
+            this.pendingDeleteItems = [];
+          }}
+          @delete-confirm=${(e: CustomEvent<{ allowPermanent: boolean }>) => {
+            void this.executeDeleteSelected(Boolean(e.detail?.allowPermanent));
+          }}
+          @browse-destination=${this.handleBrowseDestination}
+          @copy-destination-confirm=${(e: CustomEvent<{ destinationDir: string }>) => {
+            const ctx = this.pendingCopyContext;
+            if (!ctx) return;
+            void this.executeCopyBatch(ctx.items, e.detail.destinationDir, {});
+          }}
+          @copy-conflict-choice=${this.handleCopyConflictChoice}
+        ></file-ops-dialog>
       </main>
     `;
   }
@@ -1171,6 +1615,7 @@ export class ImageGrid extends LitElement {
     epoch: number
   ) {
     const selectedId = this.inspectorState.value.selectedImageId;
+    const selectedIdsSet = new Set(this.selectionState.value.selectedIds);
     const win = this.computeGridWindow(displayed.length, gridColumns);
     this.scheduleThumbnailWindow(displayed, win, epoch);
     const slice = displayed.slice(win.startIndex, win.endIndex);
@@ -1187,7 +1632,10 @@ export class ImageGrid extends LitElement {
             slice,
             (img) => img.id,
             (img) => {
-              const isSelected = selectedId === img.id;
+              const isSelected =
+                selectedIdsSet.size > 0
+                  ? selectedIdsSet.has(img.id)
+                  : selectedId === img.id;
               return html`
                 <div
                   id="image-card-${img.id}"
@@ -1195,7 +1643,7 @@ export class ImageGrid extends LitElement {
                   data-image-id="${img.id}"
                   data-selected="${isSelected}"
                   class="${styles.card} ${isSelected ? `is-selected ${styles.cardSelected}` : ''}"
-                  @click=${() => this.selectCard(img)}
+                  @click=${(e: MouseEvent) => this.selectCard(img, e)}
                   @dblclick=${() => this.openCardFullPage(img)}
                 >
                   <div class="${styles.thumbStage}">
@@ -1236,6 +1684,7 @@ export class ImageGrid extends LitElement {
     epoch: number
   ) {
     const selectedId = this.inspectorState.value.selectedImageId;
+    const selectedIdsSet = new Set(this.selectionState.value.selectedIds);
     const colCount = this.getEffectiveGridColumns(gridColumns);
     const visibleLimit =
       this.viewportHeight > 0
@@ -1265,7 +1714,10 @@ export class ImageGrid extends LitElement {
           slice,
           (img) => img.id,
           (img) => {
-            const isSelected = selectedId === img.id;
+            const isSelected =
+              selectedIdsSet.size > 0
+                ? selectedIdsSet.has(img.id)
+                : selectedId === img.id;
             const aspectStyle =
               img.width && img.height ? `aspect-ratio: ${img.width} / ${img.height};` : '';
             return html`
@@ -1277,7 +1729,7 @@ export class ImageGrid extends LitElement {
                 class="${styles.card} ${styles.masonryCard} ${isSelected
                   ? `is-selected ${styles.cardSelected}`
                   : ''}"
-                @click=${() => this.selectCard(img)}
+                @click=${(e: MouseEvent) => this.selectCard(img, e)}
                 @dblclick=${() => this.openCardFullPage(img)}
               >
                 <div class="${styles.thumbStage}" style="${aspectStyle}">
@@ -1308,6 +1760,7 @@ export class ImageGrid extends LitElement {
 
   private renderListLayout(displayed: ImageCardItem[], epoch: number) {
     const selectedId = this.inspectorState.value.selectedImageId;
+    const selectedIdsSet = new Set(this.selectionState.value.selectedIds);
     const win = this.computeListWindow(displayed.length);
     this.scheduleThumbnailWindow(displayed, win, epoch);
     const slice = displayed.slice(win.startIndex, win.endIndex);
@@ -1330,7 +1783,10 @@ export class ImageGrid extends LitElement {
           slice,
           (img) => img.id,
           (img) => {
-            const isSelected = selectedId === img.id;
+            const isSelected =
+              selectedIdsSet.size > 0
+                ? selectedIdsSet.has(img.id)
+                : selectedId === img.id;
             return html`
               <div
                 id="image-card-${img.id}"
@@ -1338,7 +1794,7 @@ export class ImageGrid extends LitElement {
                 data-image-id="${img.id}"
                 data-selected="${isSelected}"
                 class="${styles.listRow} ${isSelected ? `is-selected ${styles.listRowSelected}` : ''}"
-                @click=${() => this.selectCard(img)}
+                @click=${(e: MouseEvent) => this.selectCard(img, e)}
                 @dblclick=${() => this.openCardFullPage(img)}
               >
                 <div class="${styles.listNameCell}">

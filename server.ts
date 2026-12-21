@@ -7,6 +7,7 @@ import {
   scanImagesFromDisk,
 } from './electron/main/services/fileScanner.js';
 import { folderRegistryService } from './electron/main/services/folderRegistryService.js';
+import { fileOperationsService } from './electron/main/services/fileOperationsService.js';
 import { galleryDataService } from './electron/main/services/galleryDataService.js';
 import { thumbnailCacheService } from './electron/main/services/thumbnailCacheService.js';
 import {
@@ -403,6 +404,87 @@ app.post('/api/upload-images', async (req, res) => {
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     return res.status(500).json({ success: false, error: message });
+  }
+});
+
+// File operations, real image format inspection & Save As (web preview / API parity)
+app.post('/api/fileops/delete', async (req, res) => {
+  try {
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    const allowPermanent = Boolean(req.body?.allowPermanent);
+    const result = await fileOperationsService.deleteImages(
+      { items, allowPermanent },
+      { onSyncEvent: (ev) => galleryDataService.emitSyncEvent(ev) }
+    );
+    return res.json({ success: true, ...result });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ success: false, error: message });
+  }
+});
+
+app.post('/api/fileops/copy', async (req, res) => {
+  try {
+    const { items, destinationDir, conflictStrategy, operationId, perFileDecisions } =
+      req.body || {};
+    if (!Array.isArray(items) || typeof destinationDir !== 'string') {
+      return res.status(400).json({ success: false, error: 'items and destinationDir required' });
+    }
+    const result = await fileOperationsService.copyImages(
+      {
+        items,
+        destinationDir,
+        conflictStrategy: conflictStrategy || 'ask',
+        operationId,
+        perFileDecisions,
+      },
+      { onSyncEvent: (ev) => galleryDataService.emitSyncEvent(ev) }
+    );
+    return res.json({ success: true, ...result });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ success: false, error: message });
+  }
+});
+
+app.post('/api/fileops/cancel', (req, res) => {
+  const operationId = typeof req.body?.operationId === 'string' ? req.body.operationId : '';
+  if (operationId) {
+    fileOperationsService.cancelOperation(operationId);
+  }
+  res.json({ success: true });
+});
+
+app.post('/api/fileops/detect-format', async (req, res) => {
+  try {
+    const result = await fileOperationsService.detectRealImageFormat(req.body || {});
+    return res.json({ success: true, ...result });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ success: false, error: message });
+  }
+});
+
+app.get('/api/fileops/supported-formats', (_req, res) => {
+  const formats = fileOperationsService.getSupportedSaveFormats();
+  res.json({ success: true, formats });
+});
+
+app.post('/api/fileops/save-as', async (req, res) => {
+  try {
+    const body = req.body || {};
+    if (!body.sourceImage || typeof body.destinationDir !== 'string') {
+      return res
+        .status(400)
+        .json({ success: false, error: 'sourceImage and destinationDir required' });
+    }
+    const result = await fileOperationsService.saveImageAs(body, {
+      onSyncEvent: (ev) => galleryDataService.emitSyncEvent(ev),
+    });
+    return res.json(result);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ success: false, warnings: [], errorMessage: message });
   }
 });
 

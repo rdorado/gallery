@@ -39,4 +39,12 @@ export const IPC_CHANNELS = {
   FAVORITES_SET: 'favorites:set',
 
   WORKER_PROCESS_IMAGE: 'worker:process-image',
+
+  FILEOPS_PICK_DESTINATION: 'fileops:pick-destination',
+  FILEOPS_DELETE_IMAGES: 'fileops:delete-images',
+  FILEOPS_COPY_IMAGES: 'fileops:copy-images',
+  FILEOPS_CANCEL_OPERATION: 'fileops:cancel-operation',
+  FILEOPS_DETECT_FORMAT: 'fileops:detect-format',
+  FILEOPS_SUPPORTED_FORMATS: 'fileops:supported-formats',
+  FILEOPS_SAVE_IMAGE_AS: 'fileops:save-image-as',
 } as const;
