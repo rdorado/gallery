@@ -223,4 +223,25 @@ describe('TitleBar Component', () => {
     await modalEl.updateComplete;
     expect(modalEl.querySelector('#settings-modal')).toBeNull();
   });
+
+  it('should keep top-left and top-right empty titlebar regions draggable while controls stay no-drag', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+    const css = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/renderer/features/title-bar/TitleBar.module.css'),
+      'utf8'
+    );
+
+    const getBlock = (selector: string) => {
+      const match = css.match(new RegExp(`\\.${selector}\\s*\\{([^}]*)\\}`));
+      return match ? match[1] : '';
+    };
+
+    expect(getBlock('titlebar')).toContain('-webkit-app-region: drag');
+    expect(getBlock('leftSpacer')).not.toContain('-webkit-app-region: no-drag');
+    expect(getBlock('centerSearch')).toContain('-webkit-app-region: no-drag');
+    expect(getBlock('rightGroup')).toContain('-webkit-app-region: drag');
+    expect(getBlock('rightGroup')).not.toContain('-webkit-app-region: no-drag');
+    expect(getBlock('controls')).toContain('-webkit-app-region: no-drag');
+  });
 });

@@ -23,7 +23,18 @@ function resolveRendererHtml(): string | undefined {
 }
 
 function resolveAppIconPath(): string | undefined {
+  const winCandidates =
+    process.platform === 'win32'
+      ? [
+          path.resolve(__dirname, '../../../resources/gallery.ico'),
+          path.resolve(__dirname, '../../resources/gallery.ico'),
+          path.resolve(process.resourcesPath || '', 'resources/gallery.ico'),
+          path.resolve(process.resourcesPath || '', 'app/resources/gallery.ico'),
+          path.resolve(process.cwd(), 'resources/gallery.ico'),
+        ]
+      : [];
   const candidates = [
+    ...winCandidates,
     process.env.SNAP ? path.resolve(process.env.SNAP, 'meta/gui/icon.png') : '',
     process.env.SNAP
       ? path.resolve(process.env.SNAP, 'share/icons/hicolor/512x512/apps/gallery.png')
@@ -59,7 +70,7 @@ export function createMainWindow(): BrowserWindow {
     frame: false,
     autoHideMenuBar: true,
     backgroundColor: '#1e1e1e',
-    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    icon: iconPath && fs.existsSync(iconPath) ? iconPath : undefined,
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,

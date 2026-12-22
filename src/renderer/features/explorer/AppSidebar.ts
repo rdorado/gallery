@@ -188,7 +188,8 @@ export class AppSidebar extends LitElement {
   };
 
   private handleImageGalleriesUpdated = () => {
-    void this.loadPersistedGalleries();
+    // galleryStore updates counts optimistically and reconciles with the backend
+    // only after add/remove relation persistence completes.
   };
 
   public async loadPersistedFolders() {

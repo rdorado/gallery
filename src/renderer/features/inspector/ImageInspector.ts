@@ -237,7 +237,7 @@ export class ImageInspector extends LitElement {
     const fromStore = this.galleryState.value.imageGalleriesMap[img.id];
     if (fromStore) return fromStore;
     if (Array.isArray(img.galleries)) return img.galleries;
-    return ['Featured Highlights'];
+    return [];
   }
 
   private getAvailableGalleryNames(img: ImageCardItem): string[] {
@@ -274,13 +274,15 @@ export class ImageInspector extends LitElement {
     if (!img || !query) return;
 
     const currentGalleries = galleryStore.getState().galleries;
-    if (!currentGalleries.some((g) => g.name.toLowerCase() === query.toLowerCase())) {
-      galleryStore.getState().createGallery(query);
+    const matched = currentGalleries.find((g) => g.name.toLowerCase() === query.toLowerCase());
+    const targetName = matched ? matched.name : query;
+    if (!matched) {
+      galleryStore.getState().createGallery(targetName);
     }
 
     const assigned = this.getAssignedGalleries(img);
-    if (!assigned.includes(query)) {
-      this.updateGalleries(img, [...assigned, query]);
+    if (!assigned.some((g) => g.toLowerCase() === targetName.toLowerCase())) {
+      this.updateGalleries(img, [...assigned, targetName]);
     }
     this.gallerySearchQuery = '';
   }

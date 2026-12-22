@@ -37,12 +37,7 @@ export interface GalleryState {
   resetGalleries: () => void;
 }
 
-const DEFAULT_GALLERIES_SEED: GalleryItemCategory[] = [
-  { id: 'gal-1', name: 'Featured Highlights', itemCount: 6, colorClass: 'text-indigo-400' },
-  { id: 'gal-2', name: 'Cyberpunk Collection', itemCount: 4, colorClass: 'text-cyan-400' },
-  { id: 'gal-3', name: 'Architectural Gems', itemCount: 8, colorClass: 'text-amber-400' },
-  { id: 'gal-4', name: 'Fine Art Portfolio', itemCount: 2, colorClass: 'text-rose-400' },
-];
+const DEFAULT_GALLERIES_SEED: GalleryItemCategory[] = [];
 
 const GALLERY_COLOR_PALETTE = [
   'text-indigo-400',
@@ -54,7 +49,7 @@ const GALLERY_COLOR_PALETTE = [
 ];
 
 const initialGalleryData = {
-  galleries: [...DEFAULT_GALLERIES_SEED],
+  galleries: [] as GalleryItemCategory[],
   galleryRelations: [] as GalleryImageRelation[],
   tagRelations: [] as ImageTagRelation[],
   imageGalleriesMap: {} as Record<string, string[]>,
@@ -62,6 +57,9 @@ const initialGalleryData = {
   selectedGalleryId: null as string | null,
   selectedGalleryName: null as string | null,
 };
+
+let pendingPersistPromise: Promise<void> | null = null;
+let relationSyncSeq = 0;
 
 export const galleryStore = createStore<GalleryState>((set, get) => ({
   ...initialGalleryData,
@@ -150,46 +148,144 @@ export const galleryStore = createStore<GalleryState>((set, get) => ({
   },
 
   setImageGalleries: (image, nextGalleries) => {
-    const previous = get().imageGalleriesMap[image.id] ?? image.galleries ?? ['Featured Highlights'];
-    const added = nextGalleries.filter((g) => !previous.includes(g));
-    const removed = previous.filter((g) => !nextGalleries.includes(g));
+    const dedupedNext: string[] = [];
+    const seenNext = new Set<string>();
+    for (const rawName of nextGalleries) {
+      const trimmed = rawName.trim();
+      const key = trimmed.toLowerCase();
+      if (!trimmed || seenNext.has(key)) continue;
+      seenNext.add(key);
+      dedupedNext.push(trimmed);
+    }
 
-    set((state) => ({
-      imageGalleriesMap: {
-        ...state.imageGalleriesMap,
-        [image.id]: [...nextGalleries],
-      },
-      galleries: state.galleries.map((g) => {
-        let count = g.itemCount || 0;
-        if (added.some((ag) => ag.toLowerCase() === g.name.toLowerCase() || ag === g.id)) {
-          count += 1;
+    const previous = get().imageGalleriesMap[image.id] ?? image.galleries ?? [];
+    const prevKeys = new Set(previous.map((g) => g.toLowerCase()));
+    const nextKeys = new Set(dedupedNext.map((g) => g.toLowerCase()));
+    const added = dedupedNext.filter((g) => !prevKeys.has(g.toLowerCase()));
+    const removed = previous.filter((g) => !nextKeys.has(g.toLowerCase()));
+
+    if (added.length === 0 && removed.length === 0) {
+      return { added, removed };
+    }
+
+    set((state) => {
+      let nextRelations = [...state.galleryRelations];
+      for (const removedName of removed) {
+        const removedLower = removedName.toLowerCase();
+        nextRelations = nextRelations.filter(
+          (r) =>
+            !(
+              r.image_id === image.id &&
+              ((r.gallery_name || '').toLowerCase() === removedLower ||
+                r.gallery_id === removedName)
+            )
+        );
+      }
+      for (const addedName of added) {
+        const addedLower = addedName.toLowerCase();
+        const matchedGallery = state.galleries.find(
+          (g) => g.name.toLowerCase() === addedLower || g.id === addedName
+        );
+        const alreadyInRelations = nextRelations.some(
+          (r) =>
+            r.image_id === image.id &&
+            ((r.gallery_name || '').toLowerCase() === addedLower ||
+              (matchedGallery && r.gallery_id === matchedGallery.id))
+        );
+        if (!alreadyInRelations) {
+          nextRelations.push({
+            gallery_id: matchedGallery?.id || addedName,
+            gallery_name: matchedGallery?.name || addedName,
+            image_id: image.id,
+            image_name: image.name,
+            relative_path: image.src,
+            folder_id: image.folderId,
+          });
         }
-        if (removed.some((rg) => rg.toLowerCase() === g.name.toLowerCase() || rg === g.id)) {
-          count = Math.max(0, count - 1);
-        }
-        return { ...g, itemCount: count };
-      }),
-    }));
+      }
+
+      return {
+        imageGalleriesMap: {
+          ...state.imageGalleriesMap,
+          [image.id]: [...dedupedNext],
+        },
+        galleryRelations: nextRelations,
+        galleries: state.galleries.map((g) => {
+          let count = g.itemCount || 0;
+          if (added.some((ag) => ag.toLowerCase() === g.name.toLowerCase() || ag === g.id)) {
+            count += 1;
+          }
+          if (removed.some((rg) => rg.toLowerCase() === g.name.toLowerCase() || rg === g.id)) {
+            count = Math.max(0, count - 1);
+          }
+          return { ...g, itemCount: count };
+        }),
+      };
+    });
 
     libraryStore.setState((libState) => ({
       allImages: libState.allImages.map((img) =>
-        img.id === image.id ? { ...img, galleries: [...nextGalleries] } : img
+        img.id === image.id ? { ...img, galleries: [...dedupedNext] } : img
       ),
     }));
 
-    for (const galName of added) {
-      void platformBridge
-        .addGalleryImageRelation(galName, {
-          id: image.id,
-          name: image.name,
-          folderName: image.folderName || 'General',
-          src: image.src,
-        })
-        .catch(() => {});
-    }
-    for (const galName of removed) {
-      void platformBridge.removeGalleryImageRelation(galName, image.id).catch(() => {});
-    }
+    const seq = ++relationSyncSeq;
+    const waitPersist = pendingPersistPromise;
+    void (async () => {
+      if (waitPersist) {
+        await waitPersist.catch(() => {});
+      }
+      const ops: Promise<unknown>[] = [];
+      for (const galName of added) {
+        ops.push(
+          platformBridge
+            .addGalleryImageRelation(galName, {
+              id: image.id,
+              name: image.name,
+              folderId: image.folderId,
+              folderName: image.folderName || 'General',
+              src: image.src,
+              absolutePath: image.absolutePath,
+              subfolderName: image.subfolderName,
+              dimensions: image.dimensions,
+              format: image.format,
+              sizeBytes: image.sizeBytes,
+              mtimeMs: image.mtimeMs,
+              width: image.width,
+              height: image.height,
+            })
+            .catch(() => {})
+        );
+      }
+      for (const galName of removed) {
+        ops.push(
+          platformBridge.removeGalleryImageRelation(galName, image.id).catch(() => {})
+        );
+      }
+      await Promise.all(ops);
+
+      // Only reconcile from backend if no newer gallery relation mutation is in flight
+      if (seq !== relationSyncSeq) return;
+      try {
+        const [freshGalleries, freshRelations] = await Promise.all([
+          platformBridge.getGalleries(),
+          platformBridge.getGalleryRelations(),
+        ]);
+        if (seq !== relationSyncSeq) return;
+        const updates: Partial<GalleryState> = {};
+        if (Array.isArray(freshGalleries) && freshGalleries.length > 0) {
+          updates.galleries = freshGalleries;
+        }
+        if (Array.isArray(freshRelations)) {
+          updates.galleryRelations = freshRelations;
+        }
+        if (Object.keys(updates).length > 0) {
+          set(updates);
+        }
+      } catch {
+        // Keep optimistic state when backend is offline or mocked in tests
+      }
+    })();
 
     return { added, removed };
   },
@@ -291,7 +387,23 @@ export const galleryStore = createStore<GalleryState>((set, get) => ({
     try {
       const galleryRelations = await platformBridge.getGalleryRelations();
       if (Array.isArray(galleryRelations)) {
-        set({ galleryRelations });
+        const nextMap: Record<string, string[]> = {};
+        for (const rel of galleryRelations) {
+          const galLabel = rel.gallery_name?.trim();
+          if (!rel.image_id || !galLabel) continue;
+          const list = nextMap[rel.image_id] || [];
+          if (!list.some((g) => g.toLowerCase() === galLabel.toLowerCase())) {
+            list.push(galLabel);
+          }
+          nextMap[rel.image_id] = list;
+        }
+        set((state) => ({
+          galleryRelations,
+          imageGalleriesMap: {
+            ...state.imageGalleriesMap,
+            ...nextMap,
+          },
+        }));
       }
     } catch {
       // Ignore offline errors
@@ -328,12 +440,26 @@ export const galleryStore = createStore<GalleryState>((set, get) => ({
   },
 
   persistGalleries: async () => {
+    const task = (async () => {
+      try {
+        await platformBridge.saveGalleries(get().galleries);
+      } catch {
+        // Ignore offline errors
+      }
+    })();
+    pendingPersistPromise = task;
     try {
-      await platformBridge.saveGalleries(get().galleries);
-    } catch {
-      // Ignore offline errors
+      await task;
+    } finally {
+      if (pendingPersistPromise === task) {
+        pendingPersistPromise = null;
+      }
     }
   },
 
-  resetGalleries: () => set({ ...initialGalleryData, galleries: [...DEFAULT_GALLERIES_SEED] }),
+  resetGalleries: () => {
+    pendingPersistPromise = null;
+    relationSyncSeq++;
+    set({ ...initialGalleryData, galleries: [...DEFAULT_GALLERIES_SEED] });
+  },
 }));

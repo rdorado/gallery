@@ -344,7 +344,21 @@ export const platformBridge = {
 
   async addGalleryImageRelation(
     galleryName: string,
-    image: Pick<ImageCardItem, 'id' | 'name' | 'folderName' | 'src'>
+    image: Pick<ImageCardItem, 'id' | 'name' | 'folderName' | 'src'> &
+      Partial<
+        Pick<
+          ImageCardItem,
+          | 'folderId'
+          | 'absolutePath'
+          | 'subfolderName'
+          | 'dimensions'
+          | 'format'
+          | 'sizeBytes'
+          | 'mtimeMs'
+          | 'width'
+          | 'height'
+        >
+      >
   ): Promise<void> {
     if (window.electronAPI) {
       await window.electronAPI.addGalleryImageRelation(galleryName, image);

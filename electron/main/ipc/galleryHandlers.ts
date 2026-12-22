@@ -36,7 +36,21 @@ export function registerGalleryHandlers(): void {
       _event,
       payload: {
         galleryName: string;
-        image: { id: string; name: string; folderName?: string; src?: string };
+        image: {
+          id: string;
+          name: string;
+          folderId?: string;
+          folderName?: string;
+          src?: string;
+          absolutePath?: string;
+          subfolderName?: string;
+          dimensions?: string;
+          format?: string;
+          sizeBytes?: number;
+          mtimeMs?: number;
+          width?: number;
+          height?: number;
+        };
       }
     ) => {
       if (!payload?.galleryName || !payload?.image?.id || !payload?.image?.name) {

@@ -413,6 +413,14 @@ describe('ImageInspector component', () => {
       galleries: ['Cyberpunk Collection'],
     };
 
+    beforeEach(() => {
+      galleryStore.getState().setGalleries([
+        { id: 'gal-1', name: 'Featured Highlights', itemCount: 1, colorClass: 'text-indigo-400' },
+        { id: 'gal-2', name: 'Cyberpunk Collection', itemCount: 1, colorClass: 'text-cyan-400' },
+        { id: 'gal-3', name: 'Architectural Gems', itemCount: 0, colorClass: 'text-amber-400' },
+      ]);
+    });
+
     it('displays current galleries associated to the selected image', async () => {
       window.dispatchEvent(new CustomEvent('image-selected', { detail: { image: mockImage1 } }));
       await flushInspector(element);

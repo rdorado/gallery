@@ -84,7 +84,26 @@ function registerMediaProtocol(): void {
   });
 }
 
-const singleInstanceLock = app.requestSingleInstanceLock();
+function handleSquirrelEvent(): boolean {
+  if (process.platform !== 'win32') return false;
+  const squirrelFlag = process.argv[1];
+  if (
+    squirrelFlag === '--squirrel-install' ||
+    squirrelFlag === '--squirrel-updated' ||
+    squirrelFlag === '--squirrel-uninstall' ||
+    squirrelFlag === '--squirrel-obsolete' ||
+    squirrelFlag === '--squirrel-firstrun'
+  ) {
+    if (squirrelFlag !== '--squirrel-firstrun') {
+      app.quit();
+      return true;
+    }
+  }
+  return false;
+}
+
+const isHandlingSquirrel = handleSquirrelEvent();
+const singleInstanceLock = isHandlingSquirrel ? false : app.requestSingleInstanceLock();
 if (!singleInstanceLock) {
   app.quit();
 } else {

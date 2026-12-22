@@ -88,8 +88,7 @@
   align-items: center;
   justify-content: flex-end;
   height: 100%;
-  z-index: 10;
-  -webkit-app-region: no-drag;
+  -webkit-app-region: drag;
 }
 
 .controls {
@@ -97,6 +96,8 @@
   align-items: center;
   height: 100%;
   border-left: 1px solid var(--border-subtle);
+  z-index: 10;
+  -webkit-app-region: no-drag;
 }
 
 .controlBtn {

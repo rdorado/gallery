@@ -20,12 +20,7 @@ export type { FolderItem, SubfolderItem, GalleryItemCategory };
 
 export const DEFAULT_FOLDERS: FolderItem[] = [];
 
-export const DEFAULT_GALLERIES: GalleryItemCategory[] = [
-  { id: 'gal-1', name: 'Featured Highlights', itemCount: 6, colorClass: 'text-indigo-400' },
-  { id: 'gal-2', name: 'Cyberpunk Collection', itemCount: 4, colorClass: 'text-cyan-400' },
-  { id: 'gal-3', name: 'Architectural Gems', itemCount: 5, colorClass: 'text-amber-400' },
-  { id: 'gal-4', name: 'Fine Art Portfolio', itemCount: 3, colorClass: 'text-purple-400' },
-];
+export const DEFAULT_GALLERIES: GalleryItemCategory[] = [];
 
 export type SqliteDb = Database<sqlite3.Database, sqlite3.Statement>;
 
@@ -342,14 +337,13 @@ export async function getAllGalleries(
   `);
 
   if (!rows || rows.length === 0) {
-    await saveAllGalleries(DEFAULT_GALLERIES, db);
-    return DEFAULT_GALLERIES;
+    return [];
   }
 
   return rows.map((row) => ({
     id: row.id,
     name: row.name,
-    itemCount: row.relation_count > 0 ? row.relation_count : (row.item_count ?? 0),
+    itemCount: Number(row.relation_count ?? 0),
     colorClass: row.color_class || 'text-indigo-400',
   }));
 }
@@ -533,11 +527,31 @@ export async function ensureImageFolderRecord(
 
 export async function saveGalleryImageRelation(
   galleryNameOrId: string,
-  image: { id: string; name: string; folderName?: string; src?: string },
+  image: {
+    id: string;
+    name: string;
+    folderId?: string;
+    folderName?: string;
+    src?: string;
+    absolutePath?: string;
+    subfolderName?: string;
+    dimensions?: string;
+    format?: string;
+    sizeBytes?: number;
+    mtimeMs?: number;
+    width?: number;
+    height?: number;
+  },
   customDb?: SqliteDb
-): Promise<{ galleryId: string; folderId: string; imageId: string }> {
+): Promise<{ galleryId: string; folderId: string; imageId: string; itemCount: number }> {
   const db = customDb || (await getDb());
-  const finalFolderId = await ensureImageFolderRecord(db, image);
+
+  const existingImage = await db.get<{ id: string; folder_id: string | null }>(
+    'SELECT id, folder_id FROM images WHERE id = ?',
+    image.id
+  );
+  const finalFolderId =
+    existingImage?.folder_id || (await ensureImageFolderRecord(db, image));
 
   let finalGalleryId = galleryNameOrId;
   const existingGallery = await db.get<{ id: string }>(
@@ -571,18 +585,18 @@ export async function saveGalleryImageRelation(
     'SELECT COUNT(DISTINCT image_id) as cnt FROM gallery_image WHERE gallery_id = ?',
     finalGalleryId
   );
-  if (countRow) {
-    await db.run(
-      'UPDATE galleries SET item_count = ? WHERE id = ?',
-      countRow.cnt,
-      finalGalleryId
-    );
-  }
+  const itemCount = countRow ? Number(countRow.cnt) : 0;
+  await db.run(
+    'UPDATE galleries SET item_count = ? WHERE id = ?',
+    itemCount,
+    finalGalleryId
+  );
 
   return {
     galleryId: finalGalleryId,
     folderId: finalFolderId,
     imageId: image.id,
+    itemCount,
   };
 }
 
@@ -779,7 +793,6 @@ export async function cleanDatabase(customDb?: SqliteDb): Promise<void> {
       await db.run('DELETE FROM folders');
       await db.run('DELETE FROM galleries');
     });
-    await saveAllGalleries(DEFAULT_GALLERIES, db);
   });
 
   saveFoldersLock = nextLock.catch(() => {});

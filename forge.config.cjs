@@ -2,9 +2,9 @@ module.exports = {
   packagerConfig: {
     name: 'Gallery',
     executableName: 'gallery',
-    icon: './snap/gui/gallery.png',
+    icon: process.platform === 'win32' ? './resources/gallery.ico' : './snap/gui/gallery.png',
     asar: {
-      unpack: '**/*.{node,so,so.*}',
+      unpack: '**/*.{node,so,so.*,dll}',
       unpackDir: '{dist/assets,dist/electron/main/workers,node_modules/sqlite3,node_modules/sharp,node_modules/@img}',
     },
     ignore: [
@@ -27,6 +27,18 @@ module.exports = {
     {
       name: '@electron-forge/maker-zip',
       platforms: ['darwin', 'linux', 'win32'],
+    },
+    {
+      name: '@electron-forge/maker-squirrel',
+      config: {
+        name: 'gallery',
+        authors: 'Ruben Dorado',
+        description: 'Gallery local desktop image browser',
+        exe: 'gallery.exe',
+        setupExe: 'GallerySetup.exe',
+        setupIcon: './resources/gallery.ico',
+        noMsi: true,
+      },
     },
     {
       name: '@electron-forge/maker-deb',

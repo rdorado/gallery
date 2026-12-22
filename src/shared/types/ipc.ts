@@ -105,7 +105,21 @@ export interface ElectronAPI {
   getGalleryRelations: () => Promise<GalleryImageRelation[]>;
   addGalleryImageRelation: (
     galleryName: string,
-    image: Pick<ImageCardItem, 'id' | 'name' | 'folderName' | 'src'>
+    image: Pick<ImageCardItem, 'id' | 'name' | 'folderName' | 'src'> &
+      Partial<
+        Pick<
+          ImageCardItem,
+          | 'folderId'
+          | 'absolutePath'
+          | 'subfolderName'
+          | 'dimensions'
+          | 'format'
+          | 'sizeBytes'
+          | 'mtimeMs'
+          | 'width'
+          | 'height'
+        >
+      >
   ) => Promise<void>;
   removeGalleryImageRelation: (galleryName: string, imageId: string) => Promise<void>;
 
