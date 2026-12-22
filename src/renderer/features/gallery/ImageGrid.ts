@@ -18,7 +18,10 @@ import {
   resolveThumbnailSrc,
 } from '../../services/bridge.js';
 import { selectFilteredImages } from '../../services/imageSelector.js';
-import { thumbnailMemoryCache } from '../../services/thumbnailMemoryCache.js';
+import {
+  DEFAULT_RENDERER_THUMB_CACHE_MAX_ENTRIES,
+  thumbnailMemoryCache,
+} from '../../services/thumbnailMemoryCache.js';
 import { normalizeSubfolderPath } from '../../../shared/utils/pathUtils.js';
 import { galleryStore } from '../../stores/galleryStore.js';
 import { inspectorStore } from '../../stores/inspectorStore.js';
@@ -26,23 +29,55 @@ import { libraryStore } from '../../stores/libraryStore.js';
 import { selectionStore } from '../../stores/selectionStore.js';
 import { StoreController } from '../../stores/storeController.js';
 import { uiStore } from '../../stores/uiStore.js';
+import {
+  INITIAL_FALLBACK_WINDOW,
+  LIST_ROW_HEIGHT_PX,
+  LIST_ROW_STEP_PX,
+  PRELOAD_EXTRA_ITEMS,
+  computeGridWindow as computePureGridWindow,
+  computeListWindow as computePureListWindow,
+  findDuplicateIds,
+  getEffectiveGridColumns as getPureEffectiveGridColumns,
+  measureInnerContentBox,
+  validateVirtualWindowInvariants,
+  type ScrollDirection,
+  type VirtualWindow,
+} from './gridVirtualizer.js';
 import styles from './ImageGrid.module.css';
 
 const PAGE_SIZE = 120;
-const INITIAL_FALLBACK_WINDOW = 48;
-const GRID_GAP_PX = 16;
-const LIST_ROW_HEIGHT_PX = 64;
-const PRELOAD_EXTRA_ITEMS = 24;
+const SCROLL_DIRECTION_HYSTERESIS_PX = 4;
+const MAX_PRELOAD_CANDIDATES = Math.floor(DEFAULT_RENDERER_THUMB_CACHE_MAX_ENTRIES * 0.4);
 
-type ScrollDirection = 'up' | 'down' | 'idle';
-
-interface VirtualWindow {
+export interface GridDiagnosticsSnapshot {
+  layoutMode: ViewMode;
+  dbTotalCount: number;
+  loadedCount: number;
+  displayedCount: number;
+  renderedCount: number;
+  colCount: number;
+  rowHeightPx: number;
+  cardHeightPx: number;
+  totalRows: number;
+  totalContentHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  scrollTop: number;
+  maxScrollTop: number;
+  scrollDirection: ScrollDirection;
   startIndex: number;
   endIndex: number;
-  topSpacerPx: number;
-  bottomSpacerPx: number;
   preloadStartIndex: number;
   preloadEndIndex: number;
+  topSpacerPx: number;
+  bottomSpacerPx: number;
+  duplicateIdCount: number;
+  invariantsValid: boolean;
+  invariantErrors: string[];
+  hasMore: boolean;
+  isLoadingPage: boolean;
+  nextOffset: number;
+  cacheStats: ReturnType<typeof thumbnailMemoryCache.getStats>;
 }
 
 @customElement('image-grid')
@@ -88,6 +123,9 @@ export class ImageGrid extends LitElement {
   private manualOverride = false;
   private clientObjectUrlFolders = new Set<string>();
   private failedThumbnailIds = new Set<string>();
+  private lastVirtualWindow: VirtualWindow | null = null;
+  private lastDuplicateIds: string[] = [];
+  private lastInvariantErrors: string[] = [];
 
   private uiState = new StoreController(this, uiStore, (s) => ({
     layoutMode: s.layoutMode,
@@ -163,7 +201,15 @@ export class ImageGrid extends LitElement {
       if (event.type === 'thumbnail-ready' && event.imageId) {
         this.failedThumbnailIds.delete(event.imageId);
       }
+      const hadImageBeforeDelete =
+        event.type === 'file-deleted' &&
+        Boolean(event.imageId) &&
+        libraryStore.getState().allImages.some((i) => i.id === event.imageId);
       libraryStore.getState().applySyncEvent(event);
+      if (hadImageBeforeDelete && this.nextOffset > 0) {
+        // Keep pagination offset aligned when a loaded row is deleted from the active view
+        this.nextOffset = Math.max(0, this.nextOffset - 1);
+      }
       if (event.type === 'file-deleted' && event.imageId) {
         selectionStore.getState().removeIds([event.imageId]);
       }
@@ -296,14 +342,15 @@ export class ImageGrid extends LitElement {
 
     this.scrollContainer = el;
     this.scrollContainer.addEventListener('scroll', this.handleScroll, { passive: true });
-    this.viewportHeight = el.clientHeight || 0;
-    this.containerWidth = el.clientWidth || 0;
+    const inner = measureInnerContentBox(el);
+    this.viewportHeight = inner.height;
+    this.containerWidth = inner.width;
 
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver((entries) => {
         for (const entry of entries) {
-          const nextH = Math.round(entry.contentRect.height);
-          const nextW = Math.round(entry.contentRect.width);
+          const nextH = Math.max(0, Math.round(entry.contentRect.height));
+          const nextW = Math.max(0, Math.round(entry.contentRect.width));
           if (Math.abs(nextH - this.viewportHeight) >= 1) {
             this.viewportHeight = nextH;
           }
@@ -318,26 +365,37 @@ export class ImageGrid extends LitElement {
 
   private syncScrollMetrics(): void {
     if (!this.scrollContainer) return;
-    const nextScrollTop = this.scrollContainer.scrollTop;
+    const nextScrollTop = Math.max(0, this.scrollContainer.scrollTop);
     const delta = nextScrollTop - this.lastScrollTop;
-    if (delta < -1) {
+    if (delta <= -SCROLL_DIRECTION_HYSTERESIS_PX) {
       this.scrollDirection = 'up';
-    } else if (delta > 1) {
+      this.lastScrollTop = nextScrollTop;
+    } else if (delta >= SCROLL_DIRECTION_HYSTERESIS_PX) {
       this.scrollDirection = 'down';
+      this.lastScrollTop = nextScrollTop;
+    } else if (nextScrollTop === 0 && this.lastScrollTop !== 0) {
+      this.scrollDirection = 'up';
+      this.lastScrollTop = 0;
     }
-    this.lastScrollTop = nextScrollTop;
 
+    const inner = measureInnerContentBox(this.scrollContainer);
+    if (inner.height > 0 && Math.abs(inner.height - this.viewportHeight) >= 1) {
+      this.viewportHeight = inner.height;
+    }
+    if (inner.width > 0 && Math.abs(inner.width - this.containerWidth) >= 1) {
+      this.containerWidth = inner.width;
+    }
     this.viewportScrollTop = nextScrollTop;
-    this.viewportHeight = this.scrollContainer.clientHeight;
-    this.containerWidth = this.scrollContainer.clientWidth;
 
     const remainingPx =
-      this.scrollContainer.scrollHeight - (this.viewportScrollTop + this.viewportHeight);
+      this.scrollContainer.scrollHeight -
+      (this.viewportScrollTop + this.scrollContainer.clientHeight);
     const lib = libraryStore.getState();
     if (
       lib.hasMore &&
       !lib.isLoadingPage &&
       !this.manualOverride &&
+      !this.isClientBlobFolderActive() &&
       remainingPx < Math.max(600, this.viewportHeight * 2)
     ) {
       void this.fetchQueryPage(false);
@@ -430,6 +488,7 @@ export class ImageGrid extends LitElement {
     this.pendingReconcileAttempts = 0;
     this.lastRequestedThumbKey = '';
     this.nextOffset = 0;
+    this.failedThumbnailIds.clear();
 
     libraryStore.getState().setSelection({
       activeView,
@@ -599,144 +658,93 @@ export class ImageGrid extends LitElement {
   }
 
   private getEffectiveGridColumns(configuredCols: number): number {
-    if (this.containerWidth > 0 && this.containerWidth < 720) return 2;
-    if (this.containerWidth > 0 && this.containerWidth < 1024) return Math.min(configuredCols, 3);
-    return Math.max(2, Math.min(6, configuredCols));
+    return getPureEffectiveGridColumns(configuredCols, this.containerWidth);
   }
 
   private computeGridWindow(totalItems: number, configuredCols: number): VirtualWindow {
-    if (totalItems === 0) {
-      return {
-        startIndex: 0,
-        endIndex: 0,
-        topSpacerPx: 0,
-        bottomSpacerPx: 0,
-        preloadStartIndex: 0,
-        preloadEndIndex: 0,
-      };
-    }
-
-    if (this.viewportHeight <= 0 || totalItems <= INITIAL_FALLBACK_WINDOW) {
-      const end = Math.min(totalItems, Math.max(INITIAL_FALLBACK_WINDOW, totalItems));
-      return {
-        startIndex: 0,
-        endIndex: end,
-        topSpacerPx: 0,
-        bottomSpacerPx: 0,
-        preloadStartIndex: 0,
-        preloadEndIndex: Math.min(totalItems, end + PRELOAD_EXTRA_ITEMS),
-      };
-    }
-
-    const colCount = this.getEffectiveGridColumns(configuredCols);
-    const effectiveWidth =
-      this.containerWidth > 0 ? this.containerWidth : this.scrollContainer?.clientWidth || 960;
-    const usableWidth = Math.max(280, effectiveWidth - 32 - (colCount - 1) * GRID_GAP_PX);
-    const cardWidth = usableWidth / colCount;
-    const stageHeight = (cardWidth * 9) / 16;
-    const rowHeight = Math.max(110, Math.round(stageHeight + GRID_GAP_PX));
-
-    const totalRows = Math.ceil(totalItems / colCount);
-    const maxScrollTop = Math.max(0, totalRows * rowHeight - this.viewportHeight);
-    const clampedScrollTop = Math.max(0, Math.min(this.viewportScrollTop, maxScrollTop));
-
-    let topOverscanRows: number;
-    let bottomOverscanRows: number;
-    if (this.scrollDirection === 'up') {
-      topOverscanRows = Math.max(3, Math.ceil((this.viewportHeight * 2.5) / rowHeight));
-      bottomOverscanRows = Math.max(2, Math.ceil((this.viewportHeight * 1.5) / rowHeight));
-    } else if (this.scrollDirection === 'down') {
-      topOverscanRows = Math.max(2, Math.ceil((this.viewportHeight * 1.6) / rowHeight));
-      bottomOverscanRows = Math.max(3, Math.ceil((this.viewportHeight * 2.4) / rowHeight));
-    } else {
-      const symmetric = Math.max(2, Math.ceil((this.viewportHeight * 2) / rowHeight));
-      topOverscanRows = symmetric;
-      bottomOverscanRows = symmetric;
-    }
-
-    const startRow = Math.max(0, Math.floor(clampedScrollTop / rowHeight) - topOverscanRows);
-    const endRow = Math.min(
-      totalRows,
-      Math.ceil((clampedScrollTop + this.viewportHeight) / rowHeight) + bottomOverscanRows
-    );
-    const preloadUpRows =
-      this.scrollDirection === 'up' ? topOverscanRows : Math.max(2, Math.ceil(topOverscanRows / 2));
-    const preloadDownRows =
-      this.scrollDirection === 'down'
-        ? bottomOverscanRows
-        : Math.max(2, Math.ceil(bottomOverscanRows / 2));
-
-    const preloadStartRow = Math.max(0, startRow - preloadUpRows);
-    const preloadEndRow = Math.min(totalRows, endRow + preloadDownRows);
-
-    return {
-      startIndex: startRow * colCount,
-      endIndex: Math.min(totalItems, endRow * colCount),
-      topSpacerPx: startRow * rowHeight,
-      bottomSpacerPx: Math.max(0, (totalRows - endRow) * rowHeight),
-      preloadStartIndex: preloadStartRow * colCount,
-      preloadEndIndex: Math.min(totalItems, preloadEndRow * colCount),
-    };
+    const contentWidth =
+      this.containerWidth > 0
+        ? this.containerWidth
+        : this.scrollContainer
+          ? measureInnerContentBox(this.scrollContainer).width
+          : 928;
+    const win = computePureGridWindow({
+      totalItems,
+      configuredCols,
+      contentWidth,
+      viewportHeight: this.viewportHeight,
+      scrollTop: this.viewportScrollTop,
+      scrollDirection: this.scrollDirection,
+    });
+    this.recordWindowDiagnostics(win, totalItems);
+    return win;
   }
 
   private computeListWindow(totalItems: number): VirtualWindow {
-    if (totalItems === 0) {
-      return {
-        startIndex: 0,
-        endIndex: 0,
-        topSpacerPx: 0,
-        bottomSpacerPx: 0,
-        preloadStartIndex: 0,
-        preloadEndIndex: 0,
-      };
-    }
-    if (this.viewportHeight <= 0 || totalItems <= INITIAL_FALLBACK_WINDOW) {
-      return {
-        startIndex: 0,
-        endIndex: totalItems,
-        topSpacerPx: 0,
-        bottomSpacerPx: 0,
-        preloadStartIndex: 0,
-        preloadEndIndex: totalItems,
-      };
-    }
-
-    const maxScrollTop = Math.max(0, totalItems * LIST_ROW_HEIGHT_PX - this.viewportHeight);
-    const clampedScrollTop = Math.max(0, Math.min(this.viewportScrollTop, maxScrollTop));
-
-    let topOverscan: number;
-    let bottomOverscan: number;
-    if (this.scrollDirection === 'up') {
-      topOverscan = Math.max(8, Math.ceil((this.viewportHeight * 2.5) / LIST_ROW_HEIGHT_PX));
-      bottomOverscan = Math.max(6, Math.ceil((this.viewportHeight * 1.5) / LIST_ROW_HEIGHT_PX));
-    } else if (this.scrollDirection === 'down') {
-      topOverscan = Math.max(6, Math.ceil((this.viewportHeight * 1.6) / LIST_ROW_HEIGHT_PX));
-      bottomOverscan = Math.max(8, Math.ceil((this.viewportHeight * 2.4) / LIST_ROW_HEIGHT_PX));
-    } else {
-      const symmetric = Math.max(6, Math.ceil((this.viewportHeight * 2) / LIST_ROW_HEIGHT_PX));
-      topOverscan = symmetric;
-      bottomOverscan = symmetric;
-    }
-
-    const startIndex = Math.max(0, Math.floor(clampedScrollTop / LIST_ROW_HEIGHT_PX) - topOverscan);
-    const endIndex = Math.min(
+    const win = computePureListWindow({
       totalItems,
-      Math.ceil((clampedScrollTop + this.viewportHeight) / LIST_ROW_HEIGHT_PX) + bottomOverscan
-    );
-    const preloadUp =
-      this.scrollDirection === 'up' ? topOverscan : Math.max(4, Math.ceil(topOverscan / 2));
-    const preloadDown =
-      this.scrollDirection === 'down' ? bottomOverscan : Math.max(4, Math.ceil(bottomOverscan / 2));
-    const preloadStartIndex = Math.max(0, startIndex - preloadUp);
-    const preloadEndIndex = Math.min(totalItems, endIndex + preloadDown);
+      viewportHeight: this.viewportHeight,
+      scrollTop: this.viewportScrollTop,
+      scrollDirection: this.scrollDirection,
+    });
+    this.recordWindowDiagnostics(win, totalItems);
+    return win;
+  }
 
+  private recordWindowDiagnostics(win: VirtualWindow, totalItems: number): void {
+    this.lastVirtualWindow = win;
+    const check = validateVirtualWindowInvariants(win, totalItems);
+    this.lastInvariantErrors = check.errors;
+    if (this.isGridDebugEnabled()) {
+      if (!check.valid) {
+        console.warn('[GalleryGrid] Virtual window invariant violation:', check.errors, win);
+      }
+      if (this.lastDuplicateIds.length > 0) {
+        console.warn('[GalleryGrid] Duplicate image IDs in displayed list:', this.lastDuplicateIds);
+      }
+    }
+  }
+
+  private isGridDebugEnabled(): boolean {
+    return (
+      typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __GALLERY_GRID_DEBUG__?: boolean }).__GALLERY_GRID_DEBUG__)
+    );
+  }
+
+  public getGridDiagnostics(): GridDiagnosticsSnapshot {
+    const lib = libraryStore.getState();
+    const ui = uiStore.getState();
+    const win = this.lastVirtualWindow;
     return {
-      startIndex,
-      endIndex,
-      topSpacerPx: startIndex * LIST_ROW_HEIGHT_PX,
-      bottomSpacerPx: Math.max(0, (totalItems - endIndex) * LIST_ROW_HEIGHT_PX),
-      preloadStartIndex,
-      preloadEndIndex,
+      layoutMode: ui.layoutMode,
+      dbTotalCount: lib.totalCount,
+      loadedCount: lib.allImages.length,
+      displayedCount: this.lastDisplayedImages.length,
+      renderedCount: this.querySelectorAll('[data-image-card]').length,
+      colCount: win?.colCount ?? this.getEffectiveGridColumns(ui.gridColumns),
+      rowHeightPx: win?.rowHeightPx ?? (ui.layoutMode === 'list' ? LIST_ROW_STEP_PX : 0),
+      cardHeightPx: win?.cardHeightPx ?? (ui.layoutMode === 'list' ? LIST_ROW_HEIGHT_PX : 0),
+      totalRows: win?.totalRows ?? 0,
+      totalContentHeight: win?.totalContentHeight ?? 0,
+      viewportWidth: this.containerWidth,
+      viewportHeight: this.viewportHeight,
+      scrollTop: this.viewportScrollTop,
+      maxScrollTop: win?.maxScrollTop ?? 0,
+      scrollDirection: this.scrollDirection,
+      startIndex: win?.startIndex ?? 0,
+      endIndex: win?.endIndex ?? 0,
+      preloadStartIndex: win?.preloadStartIndex ?? 0,
+      preloadEndIndex: win?.preloadEndIndex ?? 0,
+      topSpacerPx: win?.topSpacerPx ?? 0,
+      bottomSpacerPx: win?.bottomSpacerPx ?? 0,
+      duplicateIdCount: this.lastDuplicateIds.length,
+      invariantsValid: this.lastInvariantErrors.length === 0,
+      invariantErrors: [...this.lastInvariantErrors],
+      hasMore: lib.hasMore,
+      isLoadingPage: lib.isLoadingPage,
+      nextOffset: this.nextOffset,
+      cacheStats: thumbnailMemoryCache.getStats(),
     };
   }
 
@@ -863,8 +871,11 @@ export class ImageGrid extends LitElement {
     }
 
     // Warm the renderer LRU bitmap cache for adjacent ready thumbnails outside the DOM slice
+    // (capped so preloading never evicts currently visible/cached entries)
     if (readyPreloadCandidates.length > 0) {
-      thumbnailMemoryCache.preloadImages(readyPreloadCandidates);
+      thumbnailMemoryCache.preloadImages(
+        readyPreloadCandidates.slice(0, MAX_PRELOAD_CANDIDATES)
+      );
     }
 
     // Reconcile pending Queued/Processing thumbnails in case SSE completion fired before EventSource connected
@@ -963,11 +974,11 @@ export class ImageGrid extends LitElement {
           }}
           @error=${(e: Event) => {
             const target = e.currentTarget as HTMLImageElement;
-            if (target.dataset.imageId !== img.id) return;
+            if (target.dataset.imageId !== img.id || target.dataset.fallbackApplied === '1') return;
             this.failedThumbnailIds.add(img.id);
             thumbnailMemoryCache.markFailed(img.id, img.thumbnailKey);
             const fallback = resolveImageSrc(img.src);
-            if (fallback && target.src !== fallback && !target.dataset.fallbackApplied) {
+            if (fallback && target.src !== fallback) {
               target.dataset.fallbackApplied = '1';
               target.src = fallback;
             }
@@ -1492,6 +1503,7 @@ export class ImageGrid extends LitElement {
     });
 
     this.lastDisplayedImages = displayed;
+    this.lastDuplicateIds = findDuplicateIds(displayed);
     const selectedIds = this.selectionState.value.selectedIds;
     const validIdSet = new Set(displayed.map((i) => i.id));
     const visibleSelectedCount = selectedIds.filter((id) => validIdSet.has(id)).length;
@@ -1620,6 +1632,11 @@ export class ImageGrid extends LitElement {
     this.scheduleThumbnailWindow(displayed, win, epoch);
     const slice = displayed.slice(win.startIndex, win.endIndex);
 
+    const isVirtualized =
+      win.topSpacerPx > 0 ||
+      win.bottomSpacerPx > 0 ||
+      displayed.length > INITIAL_FALLBACK_WINDOW;
+
     return html`
       <div>
         <div
@@ -1627,7 +1644,12 @@ export class ImageGrid extends LitElement {
           aria-hidden="true"
           style="height: ${win.topSpacerPx}px"
         ></div>
-        <div class="${styles.gridContainer}" data-columns="${gridColumns}">
+        <div
+          class="${styles.gridContainer}"
+          data-columns="${win.colCount}"
+          data-virtualized="${isVirtualized}"
+          style="${isVirtualized ? `grid-auto-rows: ${win.cardHeightPx}px;` : ''}"
+        >
           ${repeat(
             slice,
             (img) => img.id,
@@ -1700,16 +1722,27 @@ export class ImageGrid extends LitElement {
     const win: VirtualWindow = {
       startIndex: 0,
       endIndex: visibleLimit,
+      startRow: 0,
+      endRow: Math.ceil(visibleLimit / colCount),
+      totalRows: Math.ceil(displayed.length / colCount),
+      colCount,
+      rowHeightPx: 220,
+      cardHeightPx: 204,
+      gapPx: 16,
+      totalContentHeight: Math.ceil(displayed.length / colCount) * 220,
+      maxScrollTop: 0,
+      clampedScrollTop: this.viewportScrollTop,
       topSpacerPx: 0,
       bottomSpacerPx: 0,
       preloadStartIndex: 0,
       preloadEndIndex: Math.min(displayed.length, visibleLimit + colCount * 4),
     };
+    this.lastVirtualWindow = win;
     this.scheduleThumbnailWindow(displayed, win, epoch);
     const slice = displayed.slice(0, visibleLimit);
 
     return html`
-      <div class="${styles.masonryContainer}" data-columns="${gridColumns}">
+      <div class="${styles.masonryContainer}" data-columns="${colCount}">
         ${repeat(
           slice,
           (img) => img.id,
@@ -1779,52 +1812,54 @@ export class ImageGrid extends LitElement {
           aria-hidden="true"
           style="height: ${win.topSpacerPx}px"
         ></div>
-        ${repeat(
-          slice,
-          (img) => img.id,
-          (img) => {
-            const isSelected =
-              selectedIdsSet.size > 0
-                ? selectedIdsSet.has(img.id)
-                : selectedId === img.id;
-            return html`
-              <div
-                id="image-card-${img.id}"
-                data-image-card="true"
-                data-image-id="${img.id}"
-                data-selected="${isSelected}"
-                class="${styles.listRow} ${isSelected ? `is-selected ${styles.listRowSelected}` : ''}"
-                @click=${(e: MouseEvent) => this.selectCard(img, e)}
-                @dblclick=${() => this.openCardFullPage(img)}
-              >
-                <div class="${styles.listNameCell}">
-                  <div class="${styles.listThumb}">
-                    ${this.renderCardMedia(img, styles.listThumbImg)}
+        <div class="${styles.listRows}">
+          ${repeat(
+            slice,
+            (img) => img.id,
+            (img) => {
+              const isSelected =
+                selectedIdsSet.size > 0
+                  ? selectedIdsSet.has(img.id)
+                  : selectedId === img.id;
+              return html`
+                <div
+                  id="image-card-${img.id}"
+                  data-image-card="true"
+                  data-image-id="${img.id}"
+                  data-selected="${isSelected}"
+                  class="${styles.listRow} ${isSelected ? `is-selected ${styles.listRowSelected}` : ''}"
+                  @click=${(e: MouseEvent) => this.selectCard(img, e)}
+                  @dblclick=${() => this.openCardFullPage(img)}
+                >
+                  <div class="${styles.listNameCell}">
+                    <div class="${styles.listThumb}">
+                      ${this.renderCardMedia(img, styles.listThumbImg)}
+                    </div>
+                    <div class="${styles.cardTitle}">${img.name}</div>
                   </div>
-                  <div class="${styles.cardTitle}">${img.name}</div>
+                  <div>
+                    <span class="${styles.listFolderPill}">
+                      ${img.subfolderName || img.folderName || 'Root'}
+                    </span>
+                  </div>
+                  <div class="${styles.countMono}">${img.dimensions}</div>
+                  <div><span class="${styles.formatBadge}">${img.format}</span></div>
+                  <div class="${styles.listAlignRight}">
+                    <button
+                      id="star-btn-${img.id}"
+                      class="${styles.starBtn} ${img.isFavorite ? styles.starBtnActive : ''}"
+                      title="${img.isFavorite ? 'Remove Favorite' : 'Mark as Favorite'}"
+                      @click=${(e: Event) => this.handleToggleFavorite(img.id, e)}
+                      @dblclick=${(e: Event) => e.stopPropagation()}
+                    >
+                      ${renderIcon('star', '', 15)}
+                    </button>
+                  </div>
                 </div>
-                <div>
-                  <span class="${styles.listFolderPill}">
-                    ${img.subfolderName || img.folderName || 'Root'}
-                  </span>
-                </div>
-                <div class="${styles.countMono}">${img.dimensions}</div>
-                <div><span class="${styles.formatBadge}">${img.format}</span></div>
-                <div class="${styles.listAlignRight}">
-                  <button
-                    id="star-btn-${img.id}"
-                    class="${styles.starBtn} ${img.isFavorite ? styles.starBtnActive : ''}"
-                    title="${img.isFavorite ? 'Remove Favorite' : 'Mark as Favorite'}"
-                    @click=${(e: Event) => this.handleToggleFavorite(img.id, e)}
-                    @dblclick=${(e: Event) => e.stopPropagation()}
-                  >
-                    ${renderIcon('star', '', 15)}
-                  </button>
-                </div>
-              </div>
-            `;
-          }
-        )}
+              `;
+            }
+          )}
+        </div>
         <div
           class="${styles.virtualSpacer}"
           aria-hidden="true"

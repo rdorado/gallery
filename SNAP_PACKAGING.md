@@ -10,7 +10,7 @@ This document covers building, installing, configuring, updating, and uninstalli
 - **Version**: `1.0.0` (kept in sync with `package.json`)
 - **Base & Extension**: `core22` with `gnome` extension
 - **Confinement**: `strict`
-- **Architectures**: `amd64`, `arm64` (native addons `sqlite3` and `sharp` are unpacked outside `app.asar` and match the build host architecture)
+- **Architectures**: `amd64`, `arm64` (native addons `sqlite3` and `sharp` are unpacked outside `app.asar` and match the build host architecture; `.dll` is also unpacked for Windows builds)
 - **Icon**: `snap/gui/gallery.png` (512×512 PNG generated from `src/assets/images/minimal_gallery_app_icon_1786119305341.jpg`; note that the legacy root `icon.png` has a corrupted magic byte header `efbfbd504e47` and should not be used for Linux desktop packaging)
 - **Desktop Entry**: `snap/gui/gallery.desktop` (`Categories=Graphics;Photography;Viewer;`)
 - **Launcher Wrapper**: `snap/local/launch-gallery.sh`
@@ -42,7 +42,7 @@ npm run build:snap
 What this executes:
 1. `npm run build` (compiles renderer, Electron main/preload/worker, and server bundles into `dist/`)
 2. `npm run snap:validate` (verifies `snap/snapcraft.yaml`, PNG icon header, desktop entry, executable launcher, and `forge.config.cjs` ASAR unpacking)
-3. `npx electron-forge package --platform=linux --arch=<x64|arm64>`
+3. `npx electron-forge package --platform=linux --arch=<x64|arm64>` (outputs to `out/Gallery-linux-<x64|arm64>`)
 4. Stages the packaged app at `out/snap-stage/app`
 5. Runs `snapcraft pack` and places the resulting `.snap` artifact in `out/snap/`
 
@@ -106,7 +106,7 @@ If access to a folder is denied under Snap confinement, Gallery detects `EACCES`
 
 Under Snap confinement, writable application data is stored in `SNAP_USER_COMMON`, which is **shared across Snap revisions** and never duplicated or wiped on updates:
 
-- **SQLite Database**: `~/snap/gallery/common/gallery.db` (plus `-wal` and `-shm`)
+- **SQLite Database**: `~/snap/gallery/common/gallery.db` (plus `-wal` and `-shm`, created empty on fresh installs with no default galleries or bundled sample images)
 - **Thumbnail Cache (WebP)**: `~/snap/gallery/common/thumb-cache/`
 - **Managed Local Images** (for in-app uploads): `~/snap/gallery/common/images/`
 

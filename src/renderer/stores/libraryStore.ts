@@ -549,17 +549,22 @@ export const libraryStore = createStore<LibraryState>((set, get) => ({
           const nextImages = reset
             ? reconciledItems
             : mergeImageLists(state.allImages, reconciledItems);
+          const safeHasMore = Boolean(res.hasMore) && res.items.length > 0;
           return {
             allImages: nextImages,
-            totalCount: res.totalCount ?? nextImages.length,
+            totalCount: Math.max(res.totalCount ?? 0, nextImages.length),
             totalSizeBytes:
               res.totalSizeBytes ??
               nextImages.reduce((sum, img) => sum + (img.sizeBytes || 0), 0),
-            hasMore: Boolean(res.hasMore),
+            hasMore: safeHasMore,
             isLoadingPage: false,
           };
         });
-        return { nextOffset, hasMore: Boolean(res.hasMore), applied: true };
+        return {
+          nextOffset,
+          hasMore: Boolean(res.hasMore) && res.items.length > 0,
+          applied: true,
+        };
       }
     } catch {
       // Offline / unit-test fallback

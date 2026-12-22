@@ -1,6 +1,6 @@
 # Gallery
 
-A local-first **Electron** desktop media browser built with **Lit** Web Components, **Zustand** vanilla stores, **SQLite** (WAL mode), and **CSS Modules**. Designed for browsing, filtering, tagging, and inspecting local image collections with both native Electron desktop integration and a lightweight Express web preview runtime.
+A local-first **Electron** desktop media browser built with **Lit** Web Components, **Zustand** vanilla stores, **SQLite** (WAL mode), **Sharp** thumbnail generation, **Chokidar** filesystem watching, and **CSS Modules**. Supports native Electron desktop execution on Windows and Linux (Ubuntu Snap), plus a lightweight Express web preview runtime.
 
 ---
 
@@ -20,24 +20,25 @@ A local-first **Electron** desktop media browser built with **Lit** Web Componen
   - [Production Build & Start](#production-build--start)
 - [Testing & Type Checking](#testing--type-checking)
 - [Debugging Guide](#debugging-guide)
-  - [Debugging Electron Main Process & Preload](#debugging-electron-main-process--preload)
-  - [Debugging the Renderer (UI, Stores & Styles)](#debugging-the-renderer-ui-stores--styles)
-  - [Debugging the Express Web Server & SQLite](#debugging-the-express-web-server--sqlite)
-  - [Debugging Worker Threads](#debugging-worker-threads)
-  - [Debugging Tests with Vitest](#debugging-tests-with-vitest)
 - [Packaging and Distribution](#packaging-and-distribution)
+  - [Windows Installer & Portable Build](#windows-installer--portable-build)
+  - [Ubuntu Snap Package](#ubuntu-snap-package)
 - [Available Scripts](#available-scripts)
 
 ---
 
 ## Overview & Key Features
 
-- **Dual Runtime Support**: Runs natively inside Electron (using `contextBridge` IPC and custom `media://` protocol handlers) or in any browser via the Express web adapter on port `3000`.
-- **Explorer & Nested Folders**: Recursive directory tree with native folder picker (`dialog.showOpenDialog` in Electron, File System Access / `<input webkitdirectory>` in Web) and undoable folder removal.
-- **Galleries, Tags & Favorites**: Persistent collections, custom per-image tag assignment/search, and quick views (`All Images`, `Starred Favorites`) backed by SQLite.
-- **Multiple View Layouts & Filtering**: Grid, Masonry, and List views, format chips (`ALL`, `SVG`, `PNG`, `JPG`, `WEBP`), multi-tag filter search (`#tag`), filename/folder search (`Ctrl+F` / `Cmd+F`), and column/sort controls.
-- **Inspector & Full-Window Lightbox**: Preview card, 90° rotation, horizontal/vertical flips, zoom (`50%–300%`), cover/contain fit toggle, and keyboard shortcuts (`ArrowLeft`, `ArrowRight`, `R`, `F`, `Escape`).
-- **Dark & Light Themes**: Instant VS Code-inspired Dark and Light theme switching persisted to `localStorage`.
+- **Dual Runtime Support**: Runs natively inside Electron (`contextBridge` IPC and custom `media://` protocol handlers) or in a browser via the Express web adapter on port `3000`.
+- **Clean Initial State**: Ships with no pre-populated `gallery.db`, no default galleries, and no bundled sample image folders. `gallery.db` is created empty automatically on first startup.
+- **Explorer & Filesystem Sync**: Resizable, collapsible Explorer ordered by **Quick Views**, **Folders**, and **Galleries**. Indexes nested folders with strict parent/child ownership (duplicate basenames at different paths stay distinct), real-time Chokidar watching (loaded via native dynamic `import()` to prevent `ERR_REQUIRE_ESM`), and offline startup reconciliation.
+- **Virtualized Grid & Persistent Thumbnail Cache**: Lazy WebP thumbnail generation with persistent disk caching (`sharp` + SQLite), in-memory reverse-scroll caching, `Showing X items` counter, and configurable grid overlays in Settings (Size, Picture name, Folder, Tags — all disabled by default).
+- **Multi-Selection & File Operations**: Click, `Ctrl/Cmd+Click`, `Shift+Click` range, `Ctrl/Cmd+A` (full collection), `Escape`, and `Delete` with a contextual selection toolbar. Includes Trash-first delete with explicit confirmation (never silently falling back to permanent delete), and atomic conflict-aware copy (`skip`, `replace`, `keep-both`, `cancel`, plus Apply to all).
+- **Galleries, Tags & Favorites**: Persistent custom collections with live authoritative SQLite counts (`COUNT(DISTINCT image_id)`), per-image tag assignment/filtering, and Favorites synced across the grid, Details panel, and Full Page viewer.
+- **Details Panel & Real Format Detection**: Resizable and dockable **Details** panel with magic-byte + header-only `sharp.metadata()` format detection, gallery/tag management, and preview actions (Full Page View and Favorite toggle).
+- **Full Page Viewer**: Open with double-click or the preview button; supports zoom (`50%–300%`), pan-to-drag when zoomed, favorite toggle, Save As (dynamic `sharp.format` targets + lossless original copy, quality slider, warnings, and overwrite confirmation), delete with auto-advance, and keyboard navigation (`ArrowLeft`, `ArrowRight`, `Escape`).
+- **Frameless Window Ergonomics**: Empty title bar regions on both the left and right of the search bar drag the window natively, while the search input and window controls stay interactive.
+- **Dark & Light Themes**: Instant Dark and Light theme switching persisted to `localStorage`.
 
 ---
 
@@ -49,30 +50,49 @@ A local-first **Electron** desktop media browser built with **Lit** Web Componen
 /
 ├── electron/
 │   ├── main/
-│   │   ├── index.ts                      # Single-instance lock, userData DB config, media:// protocol
-│   │   ├── windowManager.ts              # Hardened BrowserWindow (sandboxed, contextIsolation: true)
-│   │   ├── ipc/                          # Modular IPC handlers (channels, window, library, gallery, tag, favorite)
+│   │   ├── index.ts                      # Single-instance lock, Squirrel flags, legacy data migration, media:// protocol
+│   │   ├── windowManager.ts              # Hardened BrowserWindow (sandboxed, contextIsolation: true, frameless)
+│   │   ├── ipc/                          # channels, window, library, gallery, tag, favorite, fileOps handlers
 │   │   ├── services/
-│   │   │   ├── fileScanner.ts            # Path-safe disk scanning, header dimension parsing, external import
-│   │   │   └── imageWorkerHost.ts        # Worker thread host for non-blocking image metadata inspection
+│   │   │   ├── fileOperationsService.ts  # Trash-first delete, atomic copy, Save As, real format detection
+│   │   │   ├── fileScanner.ts            # Path-safe disk scanning and header dimension parsing
+│   │   │   ├── fileSystemSyncService.ts  # Chokidar ESM watcher, watcher suppression, offline reconciliation
+│   │   │   ├── folderRegistryService.ts  # Canonical folder registration and tree counts
+│   │   │   ├── galleryDataService.ts     # Paginated queries, directory imports, sync event broadcast
+│   │   │   ├── imageIndexService.ts      # SQLite image indexing and rename identity preservation
+│   │   │   ├── imageWorkerHost.ts        # Worker thread host for non-blocking image inspection
+│   │   │   ├── snapEnvironment.ts        # Snap path resolution, legacy migration, permission diagnostics
+│   │   │   ├── thumbnailCacheService.ts  # Persistent WebP disk cache & SQLite tracking
+│   │   │   ├── thumbnailService.ts       # Batched thumbnail generation coordinator
+│   │   │   └── thumbnailTaskQueue.ts     # Prioritized cancellable thumbnail queue
 │   │   └── workers/
-│   │       └── imageProcessor.worker.ts  # worker_threads worker for PNG IHDR / SVG viewBox parsing
+│   │       └── imageProcessor.worker.ts  # worker_threads image header parser
 │   └── preload/
 │       └── index.ts                      # Typed contextBridge exposing window.electronAPI
+├── resources/
+│   └── gallery.ico                       # Multi-size Windows icon (16, 32, 48, 256 px)
+├── scripts/
+│   ├── build-snap.sh                     # Linux Snap build & staging script
+│   ├── build-windows.mjs                 # Cross-platform Windows Electron Forge builder
+│   ├── generate-win-icon.mjs             # PNG-to-ICO generator using sharp
+│   ├── validate-snap.mjs                 # Snap configuration & asset validator
+│   └── validate-windows.mjs              # Windows packaging & ICO validator
+├── snap/                                 # Ubuntu Snapcraft config, desktop entry, icon, launcher
 ├── src/
 │   ├── shared/
-│   │   ├── types/                        # Shared domain, IPC, and extensible state types
-│   │   └── database/db.ts                # SQLite schema, WAL/FK pragmas, and transactional helpers
+│   │   ├── types/                        # Shared domain & IPC types
+│   │   ├── utils/                        # Path normalization and ownership helpers
+│   │   └── database/                     # db.ts, migrations.ts, repairImageOwnership.ts
 │   └── renderer/
 │       ├── main.ts                       # Theme initialization & root AppShell bootstrap
 │       ├── styles/                       # variables.css, global.css, themes/dark.css, themes/light.css
-│       ├── components/                   # Reusable primitives (Icon, Button, TreeView)
+│       ├── components/                   # Button, FileOpsDialog, Icon, TreeView
 │       ├── layouts/                      # AppShell layout container
-│       ├── features/                     # Feature modules (title-bar, navigation, explorer, gallery, inspector, status-bar)
-│       ├── services/                     # platformBridge (IPC/HTTP), imageSelector, themeService
-│       └── stores/                       # Zustand vanilla stores + Lit StoreController
-├── server.ts                             # Express web preview & API adapter sharing db.ts and fileScanner.ts
-└── tests/                                # Vitest unit & integration test suites (Happy DOM + Supertest)
+│       ├── features/                     # title-bar, navigation, explorer, gallery, inspector, settings, status-bar
+│       ├── services/                     # bridge.ts, imageSelector.ts, themeService.ts, thumbnailMemoryCache.ts
+│       └── stores/                       # uiStore, libraryStore, galleryStore, inspectorStore, selectionStore, storeController
+├── server.ts                             # Express web preview & REST adapter sharing backend services
+└── tests/                                # 22 Vitest unit & integration test suites
 ```
 
 ### CSS & Theming
@@ -82,23 +102,22 @@ A local-first **Electron** desktop media browser built with **Lit** Web Componen
 
 ### State Management & IPC
 
-- **Zustand (`zustand/vanilla`)**: Split into `uiStore`, `libraryStore`, `galleryStore`, and `inspectorStore`, bound to Lit components through `StoreController` (`shallowEqual` slice memoization).
-- **Platform Bridge (`src/renderer/services/bridge.ts`)**: Renderer components call `platformBridge`, which routes through `window.electronAPI` (Electron IPC) when running on desktop and falls back to `/api/*` (`fetch`) in web preview and tests.
+- **Zustand (`zustand/vanilla`)**: Split into `uiStore`, `libraryStore`, `galleryStore`, `inspectorStore`, and `selectionStore`, bound to Lit components through `StoreController`.
+- **Platform Bridge (`src/renderer/services/bridge.ts`)**: Renderer components call `platformBridge`, which routes through `window.electronAPI` (Electron IPC) on desktop and falls back to `/api/*` (`fetch`) in web preview and tests.
 
 ---
 
 ## Prerequisites
 
-- **Node.js**: `v18.0.0` or higher (Node 18 / 20+ supported)
-- **npm**: Included with Node.js (or `bun` for dependency installation)
-- *(Linux Electron builds/runs)*: Standard desktop runtime libraries (`libgtk-3`, `libnss3`, `libasound2`) required by Electron 28.
+- **Node.js**: `v18.0.0` or higher
+- **npm**: Included with Node.js
+- *(Linux builds/runs)*: Standard desktop runtime libraries (`libgtk-3`, `libnss3`, `libasound2`) required by Electron 28.
+- *(Ubuntu Snap packaging)*: Ubuntu with `snapcraft` and `lxd` (or Multipass).
+- *(Windows installer packaging)*: Windows host recommended (cross-compiling `.exe` installers from Linux/macOS requires `wine` and `mono`).
 
 ---
 
 ## Installation
-
-1. Clone or download the repository.
-2. Install dependencies:
 
 ```bash
 npm install
@@ -118,7 +137,10 @@ Optional / runtime variables:
 - `APP_URL`: Base URL when hosted or proxied.
 - `GEMINI_API_KEY`: Reserved for server-side Gemini capabilities if enabled.
 - `ELECTRON_RENDERER_URL`: *(Electron dev override)* If set, `windowManager.ts` loads that URL instead of `dist/renderer/index.html`.
-- `NODE_ENV=test`: Uses an isolated test SQLite database (`gallery.test.db`) instead of the active workspace `gallery.db`.
+- `SQLITE_DB_PATH`: Overrides the SQLite database file path.
+- `IMAGES_BASE_DIR`: Overrides the managed local images directory.
+- `THUMBNAIL_CACHE_DIR`: Overrides the persistent WebP thumbnail cache directory.
+- `NODE_ENV=test`: Uses an isolated temporary test SQLite database inside Vitest.
 
 ---
 
@@ -128,25 +150,19 @@ All bundles (`renderer`, `electron`, and `server`) are compiled with `esbuild`.
 
 ### Web Preview Mode (Express + Port 3000)
 
-Builds the renderer + Electron artifacts and starts `server.ts` via `tsx` on port `3000`:
-
 ```bash
 npm run dev
 ```
 
-Open `http://localhost:3000` in your browser.
-
-> **Note**: In web preview mode, window control buttons (`minimize`, `maximize`, `close`) hit `/api/window/*` and display a toast notification because native window chrome is managed by Electron in desktop mode.
+Open `http://localhost:3000` in your browser. Window control buttons (`minimize`, `maximize`, `close`) hit `/api/window/*` and show a toast notification in browser mode.
 
 ### Electron Desktop Mode
-
-Builds the renderer (`dist/renderer/*`), main process (`dist/electron/main/index.cjs`), preload script (`dist/electron/preload/index.cjs`), and worker (`dist/electron/main/workers/imageProcessor.worker.cjs`), then launches the native Electron window:
 
 ```bash
 npm run dev:electron
 ```
 
-If you only changed renderer code and want to rebuild static assets without launching Electron immediately:
+To rebuild only renderer assets without relaunching Electron:
 
 ```bash
 npm run build:renderer
@@ -154,10 +170,9 @@ npm run build:renderer
 
 ### Production Build & Start
 
-Compile all targets into `dist/`:
-
 ```bash
 npm run build
+npm run start
 ```
 
 Generated artifacts:
@@ -165,29 +180,23 @@ Generated artifacts:
 - `dist/electron/main/index.cjs`, `dist/electron/preload/index.cjs`, `dist/electron/main/workers/imageProcessor.worker.cjs`
 - `dist/server.cjs`
 
-Start the compiled Express production server (`node dist/server.cjs` on port `3000`):
-
-```bash
-npm run start
-```
-
 ---
 
 ## Testing & Type Checking
 
-Run the full Vitest suite (component tests in Happy DOM, Zustand store/selector tests, FileScanner security tests, Bridge tests, and Express API tests):
+Run all 22 Vitest test suites (165 tests):
 
 ```bash
 npm test
 ```
 
-Run Vitest in watch mode while developing:
+Run Vitest in watch mode:
 
 ```bash
 npx vitest
 ```
 
-Run TypeScript static type checking (`tsc --noEmit`):
+Run TypeScript type checking (`tsc --noEmit`):
 
 ```bash
 npm run lint
@@ -197,88 +206,54 @@ npm run lint
 
 ## Debugging Guide
 
-### Debugging Electron Main Process & Preload
-
-1. Build the Electron main & preload bundles (sourcemaps `.cjs.map` are emitted automatically):
-   ```bash
-   npm run build:electron && npm run build:renderer
-   ```
-2. Launch Electron with Node's inspector enabled on the main process:
-   ```bash
-   npx electron --inspect=9229 .
-   # Or pause on first line of main/index.cjs:
-   npx electron --inspect-brk=9229 .
-   ```
-3. Attach your debugger:
-   - **Chrome / Edge**: Open `chrome://inspect`, click **Configure...**, ensure `localhost:9229` is listed, and select the Electron target.
-   - **VS Code**: Use an `Attach` Node launch configuration on port `9229` with `"sourceMaps": true`.
-4. **Common Main/Preload Issues**:
-   - **Preload errors or missing `window.electronAPI`**: Verify `dist/electron/preload/index.cjs` exists and check `resolvePreloadPath()` in `electron/main/windowManager.ts`.
-   - **Broken `media://` images**: Ensure paths reside inside `src/assets/images` (`media://local/...`) or were returned cleanly by the native directory dialog (`media://external/...`). Path traversal attempts (`../`, NUL bytes) intentionally return `404` / throw `Access denied`.
-
-### Debugging the Renderer (UI, Stores & Styles)
-
-- **Inside Electron**:
-  - Focus the window and press `Ctrl+Shift+I` (Linux/Windows) or `Cmd+Option+I` (macOS), or temporarily add `mainWindow.webContents.openDevTools({ mode: 'detach' });` inside `electron/main/windowManager.ts`.
-  - Sourcemaps (`bundle.js.map` and `bundle.css.map`) map minified code directly back to `src/renderer/**/*.ts` and `*.module.css`.
-- **Inside Browser (`npm run dev`)**:
-  - Open `http://localhost:3000` and use standard browser DevTools. Note that `npm run dev` compiles the renderer once at startup—re-run `npm run build:renderer` (or use `npx esbuild ... --watch`) if iterating on UI files without restarting the server.
-- **Inspecting Zustand Store State Live**:
-  - Check `document.documentElement.getAttribute('data-theme')` for theme state (`dark` / `light`).
-  - Confirm `window.electronAPI` is defined in Electron and `undefined` in browser preview via DevTools Console.
-
-### Debugging the Express Web Server & SQLite
-
-- Run the backend with Node inspector attached:
-  ```bash
-  npx tsx --inspect server.ts
-  ```
+- **Electron Main / Preload**: Run `npm run build:electron && npm run build:renderer`, then `npx electron --inspect=9229 .` (attach via `chrome://inspect` or VS Code with `"sourceMaps": true`).
+- **Renderer**: Press `Ctrl+Shift+I` (Windows/Linux) or `Cmd+Option+I` (macOS). Sourcemaps (`bundle.js.map`, `bundle.css.map`) map directly to `src/renderer/**/*.ts` and `*.module.css`.
+- **Express Backend**: Run `npx tsx --inspect server.ts`.
+- **Worker Threads**: Rebuild with `npm run build:electron` after modifying `imageProcessor.worker.ts`; packaged builds unpack workers and native modules outside `app.asar`.
 - **SQLite Database Locations**:
-  - **Web Preview / Development**: `./gallery.db` (plus `-wal` and `-shm` files in project root).
-  - **Test Suite (`NODE_ENV=test`)**: `./gallery.test.db`.
+  - **Web Preview / Development**: `./gallery.db` (plus `-wal` and `-shm`, ignored by git; created empty on first launch if missing).
   - **Electron Desktop**: `<app.getPath('userData')>/gallery.db` (e.g., `~/.config/gallery/gallery.db` or `~/snap/gallery/common/gallery.db` on Linux, `~/Library/Application Support/gallery/gallery.db` on macOS, `%APPDATA%/gallery/gallery.db` on Windows). Existing `hello-world-electron` data is copied non-destructively on first launch.
-- **Resetting Database State**:
-  - In Web Preview / API mode, `POST http://localhost:3000/api/reset-db` clears tables cleanly.
-  - Or delete `gallery.db*` while the app is stopped; `src/shared/database/db.ts` recreates tables automatically on next startup (`CREATE TABLE IF NOT EXISTS ...`).
-
-### Debugging Worker Threads
-
-- Background image header inspection runs via `electron/main/services/imageWorkerHost.ts` -> `dist/electron/main/workers/imageProcessor.worker.cjs`.
-- Always rebuild Electron artifacts (`npm run build:electron`) after changing `imageProcessor.worker.ts`, and note that packaged builds unpack workers outside `app.asar` via `asar.unpack: '{dist/assets/**,dist/electron/main/workers/**}'` in `forge.config.cjs`.
-
-### Debugging Tests with Vitest
-
-- Run a single test file while iterating:
-  ```bash
-  npx vitest run tests/stores.test.ts
-  npx vitest run tests/file-scanner.test.ts
-  ```
-- Debug a test with Node inspector:
-  ```bash
-  npx vitest --inspect-brk --pool=forks --poolOptions.forks.singleFork tests/image-inspector.test.ts
-  ```
-- Keep in mind that `platformBridge` falls back to `http://localhost:3000/api/*` when `window.electronAPI` is undefined; component unit tests should mock `global.fetch` so they remain isolated from any running dev server on port `3000`.
+- **Resetting Database State**: Call `POST http://localhost:3000/api/reset-db` or delete `gallery.db*` while the app is stopped. It will be recreated empty on next startup.
+- **Single Test File**: `npx vitest run tests/gallery-counts-and-clean-state.test.ts`
 
 ---
 
 ## Packaging and Distribution
 
-This repository uses **Electron Forge** (`forge.config.cjs`).
+This repository uses **Electron Forge** (`forge.config.cjs`), unpacking `.node`, `.so`, `.so.*`, and `.dll` native binaries along with `sqlite3`, `sharp`, `@img`, `dist/assets`, and worker scripts outside `app.asar`.
 
-> **Important**: Always run `npm run build` before packaging so `dist/renderer/`, `dist/electron/`, `dist/assets/`, and `dist/server.cjs` are up to date.
+### Windows Installer & Portable Build
 
-1. **Package unpacked desktop build**:
-   ```bash
-   npm run build && npm run package
-   ```
-2. **Create platform distributables** (`.zip` for macOS/Linux/Windows and `.deb` for Debian/Ubuntu):
-   ```bash
-   npm run build && npm run make
-   ```
-3. **Publish release artifacts**:
-   ```bash
-   npm run publish
-   ```
+Windows builds are configured with `@electron-forge/maker-squirrel` (`GallerySetup.exe`) and `@electron-forge/maker-zip` (portable `.zip`), using the multi-size `resources/gallery.ico` icon and Squirrel lifecycle flag handling in `electron/main/index.ts`.
+
+On a Windows machine:
+
+```bash
+npm install
+npm run build:win            # Builds Squirrel installer + portable ZIP in out/make/
+npm run build:win:portable   # Packages portable app in out/Gallery-win32-x64/
+```
+
+Pass `--arch=arm64` to target Windows ARM64 (e.g., `node scripts/build-windows.mjs --arch=arm64`).
+
+Validate the Windows config and icon on any OS:
+
+```bash
+npm run win:icon             # Regenerates resources/gallery.ico from snap/gui/gallery.png
+npm run win:validate         # Checks scripts, makers, .dll unpacking, and ICO header
+```
+
+### Ubuntu Snap Package
+
+See [SNAP_PACKAGING.md](./SNAP_PACKAGING.md) for full instructions on building, installing, connecting `removable-media`, upgrading, and uninstalling the strictly confined Ubuntu Snap package (`npm run build:snap` / `npm run snap:validate`).
+
+### Generic Electron Forge Commands
+
+```bash
+npm run build && npm run package   # Unpacked build for current OS
+npm run build && npm run make      # Platform distributables (.zip, .deb, or Squirrel)
+npm run publish                    # Publish release artifacts
+```
 
 ---
 
@@ -293,9 +268,15 @@ This repository uses **Electron Forge** (`forge.config.cjs`).
 | `npm run build:server` | Bundles `server.ts` into `dist/server.cjs` |
 | `npm run build` | Runs `build:renderer`, `build:electron`, and `build:server` |
 | `npm run start` | Runs the compiled Express production server (`node dist/server.cjs`) |
-| `npm run test` | Runs all 9 Vitest test suites once |
+| `npm run test` | Runs all 22 Vitest test suites (165 tests) once |
 | `npm run lint` | Runs TypeScript type checking (`tsc --noEmit`) |
 | `npm run clean` | Removes the `dist/` build directory |
+| `npm run win:icon` | Generates multi-size `resources/gallery.ico` from `snap/gui/gallery.png` |
+| `npm run win:validate` | Validates Windows packaging configuration and ICO icon |
+| `npm run build:win` | Builds Windows Squirrel installer + portable ZIP (skips Wine step if unavailable) |
+| `npm run build:win:portable` | Packages unpacked portable Windows build (`out/Gallery-win32-<arch>/`) |
+| `npm run snap:validate` | Validates Snapcraft YAML, desktop entry, PNG icon, launcher, and ASAR unpacking |
+| `npm run build:snap` | Builds, validates, stages (`out/snap-stage/app`), and packs the Ubuntu `.snap` |
 | `npm run package` / `forge:package` | Packages the desktop app via Electron Forge |
-| `npm run make` / `forge:make` | Builds `.zip` / `.deb` distributables via Electron Forge |
+| `npm run make` / `forge:make` | Builds platform distributables via Electron Forge |
 | `npm run publish` / `forge:publish` | Publishes packaged Electron Forge artifacts |

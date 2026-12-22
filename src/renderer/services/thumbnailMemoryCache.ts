@@ -452,7 +452,7 @@ export class ThumbnailMemoryCache {
     let retainedEl: HTMLImageElement | undefined;
     if (typeof Image !== 'undefined' && url) {
       retainedEl = new Image();
-      retainedEl.decoding = 'sync';
+      retainedEl.decoding = 'async';
       retainedEl.src = url;
     }
 

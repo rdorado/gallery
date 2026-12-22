@@ -155,9 +155,20 @@ export function selectFilteredImages(criteria: ImageFilterCriteria): ImageCardIt
           a.format.localeCompare(b.format, undefined, { sensitivity: 'base' }) ||
           a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
         break;
-      case 'dimensions':
-        primary = a.dimensions.localeCompare(b.dimensions, undefined, { sensitivity: 'base' });
+      case 'dimensions': {
+        const areaOf = (item: ImageCardItem): number => {
+          if (item.width && item.height) return item.width * item.height;
+          const m = item.dimensions?.match(/(\d+)\s*[×xX]\s*(\d+)/);
+          return m ? Number(m[1]) * Number(m[2]) : 0;
+        };
+        primary =
+          areaOf(b) - areaOf(a) ||
+          (a.dimensions || '').localeCompare(b.dimensions || '', undefined, {
+            sensitivity: 'base',
+          }) ||
+          a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
         break;
+      }
       case 'name-asc':
       default:
         primary = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });

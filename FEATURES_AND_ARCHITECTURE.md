@@ -1,150 +1,110 @@
 # Application Features & Technical Architecture Documentation
 
-This document provides a comprehensive overview of the features, user interface components, data flow, and underlying system architecture of the **Clean Local Image Browser**.
+This document describes the features, UI modules, data flow, persistence model, and packaging architecture of **Gallery** (`gallery`).
 
 ---
 
 ## 1. Application Overview
 
-The **Clean Local Image Browser** is a fast, responsive, Electron-inspired desktop & web media browser. Designed with modern desktop UI paradigms (similar to VS Code and specialized digital asset managers), it enables users to browse local image folders, inspect detailed EXIF and file metadata, organize assets into custom galleries, filter by format/aspect ratio, and view full-screen slideshows.
+**Gallery** is a local-first desktop image browser built with **Electron 28**, **Lit** Web Components, **Zustand** vanilla stores, **SQLite** (WAL mode), **Sharp**, **Chokidar 6**, and pure **CSS Modules**. It runs natively as a frameless desktop application on **Windows** and **Linux (Ubuntu Snap)**, and provides an **Express** web adapter (`server.ts`) sharing the same backend services and SQLite layer.
 
 ---
 
 ## 2. Key Features
 
-### 📁 Directory & Local File Browsing
-- **Native Server-Side Filesystem Scanner**: Built-in Express backend scans local folders recursively, parsing file details, formats, dimensions, and generated color palettes natively in Node.js.
-- **HTML5 Drag-and-Drop / Directory Picker**: Drag any folder directly onto the canvas or use the native directory picker (`webkitdirectory`) for browser-side local folder imports.
-- **Subfolder Categorization**: Automatic detection and grouping of image files into subfolders with real-time item counter badges.
+### Directory Tree & Filesystem Synchronization
+- **Ordered Explorer**: Sidebar sections appear in order: **Quick Views**, **Folders**, and **Galleries**. Resizable and collapsible via drag handle.
+- **Canonical Folder Ownership**: Each registered folder and nested subfolder is tracked by canonical path and stable ID. Directories with identical basenames at different paths remain isolated, and child directory images never leak into parent folder views.
+- **Clean Empty Start**: No pre-seeded `gallery.db`, no default galleries, and no bundled sample image directories. `gallery.db` is created empty on first load.
+- **Expand Affordance**: Folder expand chevrons render only when a folder contains subfolders.
+- **Real-Time Watching & Reconciliation**: `fileSystemSyncService.ts` watches registered directories with **Chokidar 6** (loaded via native dynamic `import()` so Electron 28 CJS bundles avoid `ERR_REQUIRE_ESM`), suppresses self-triggered events during in-app file operations, preserves image identity/tags/favorites across renames, and reconciles offline additions/modifications/deletions on startup.
+- **Permission Safety**: Under strict Snap confinement (`EACCES`/`EPERM`), unreadable directories never trigger false SQLite deletions and display actionable `snap connect` guidance.
 
-### 🖼️ Gallery Views & Layout Modes
-- **Standard Grid View**: Configurable grid columns (1 to 4 density settings) with responsive cards, dimension overlays, and format tags.
-- **Masonry Layout**: Staggered layout optimized for mixed aspect ratios (portrait, landscape, square).
-- **Detailed List View**: Tabular view displaying filename, folder, file size, dimensions, format, and last modified date.
-- **Dynamic Sorting**: Sort images by Name (A-Z, Z-A), File Size, Date Modified, Aspect Ratio, or Resolution.
+### Virtualized Grid & Persistent Thumbnail Pipeline
+- **Layouts & Controls**: Grid, Masonry, and List layouts, format filters (`ALL`, `SVG`, `PNG`, `JPG`, `WEBP`), multi-tag `#tag` search, filename/folder search (`Ctrl+F` / `Cmd+F`), sort controls, and column density controls. Header displays `Showing X items`.
+- **Persistent WebP Cache**: `thumbnailCacheService.ts` and `thumbnailTaskQueue.ts` generate WebP thumbnails asynchronously via `sharp`, store them on disk (`thumb-cache/`), and track status in SQLite.
+- **Reverse-Scroll Stability**: `thumbnailMemoryCache.ts` keeps previously loaded thumbnails ready in memory so scrolling upward restores images immediately without blank placeholders or repeated decoding.
+- **Configurable Grid Overlays**: Settings modal toggles per-item image overlays directly over thumbnails (**Size**, **Picture name**, **Folder**, **Tags**), all disabled by default.
 
-### 🔍 Advanced Search & Multi-Criteria Filtering
-- **Real-Time Instant Search**: Filter images instantly by filename, folder name, or associated tags via `Ctrl+F` or top search bar.
-- **Format Filter**: Toggle view by specific file extension (e.g., SVG, PNG, JPG, WEBP, GIF, AVIF).
-- **Aspect Ratio Filter**: Filter by aspect ratio categories (16:9 Landscape, 4:3, 1:1 Square, 9:16 Portrait, etc.).
-- **Dimension Slider**: Minimum resolution width threshold slider (e.g., show images wider than 1920px).
-- **Favorites Filter**: One-click toggle to view starred/favorited images across all folders.
+### Multi-Selection & Safe File Operations
+- **Selection Model** (`selectionStore.ts`): Click, `Ctrl/Cmd+Click`, `Shift+Click` range (in deterministic displayed order), `Ctrl/Cmd+A` (full collection), `Escape` clear, and `Delete` trigger. Keyboard shortcuts are ignored inside text inputs, selects, `contentEditable` elements, modals, and Full Page View.
+- **Contextual Toolbar**: Displays selected item count alongside **Copy**, **Delete**, and **Clear** actions.
+- **Trash-First Delete**: Uses an in-app confirmation modal (`FileOpsDialog`) and prefers the OS Trash (`shell.trashItem`). Never silently falls back to permanent deletion—explicit permanent confirmation is required if Trash is unavailable. Updates SQLite, thumbnail cache, folder counts, and selection strictly for succeeded items.
+- **Atomic Copy**: Supports destination picking, validation, conflict handling (`ask`, `skip`, `replace`, `keep-both` with unique name, `cancel`, and Apply to all), cancellation via `operationId`, temporary file + rename atomicity, and automatic indexing when copying into a registered folder without eager thumbnail generation.
 
-### 🏷️ Custom Collections & Tag Management
-- **Custom User Galleries**: Create, rename, and delete custom image collections (e.g., "Featured Highlights", "Portfolio Showcase").
-- **Multi-Gallery Assignment**: Assign images to one or multiple galleries simultaneously.
-- **Interactive Tag Cloud**: Filter images by custom tags (#cyberpunk, #nature, #landscape, #minimal, etc.).
+### Galleries, Tags & Favorites
+- **Custom Galleries**: Create, rename, and delete user-defined collections backed by SQLite. Gallery counts reflect authoritative `COUNT(DISTINCT image_id)` values from `gallery_image`, update immediately in the UI, and wait for pending gallery creation persistence before adding relations to eliminate race conditions.
+- **Tags & Favorites**: Per-image tags and favorites persist in SQLite and stay synchronized across the Explorer, Grid, Details panel, and Full Page viewer.
 
-### 🔬 Inspector Panel & EXIF Inspection
-- **High-Res Quick Preview**: Instant preview box with direct Lightbox trigger.
-- **File & Image Metrics**: Displays dimensions, aspect ratio label, calculated aspect ratio value, file size, format, folder location, and ISO modified date.
-- **Camera EXIF Metadata**: Simulates/displays camera specs including Camera Model, Lens model, ISO speed, Aperture (f-number), Shutter speed, Focal length, Flash state, and GPS coordinates.
-- **Color Palette Extraction**: Sampled dominant color swatches generated for each image.
-- **Annotations & Notes**: Editable notes text field for custom image descriptions and annotations.
+### Details Panel & Real Format Detection
+- **Resizable & Dockable**: Renamed to **Details**, supporting resize and collapse/docking alongside the Explorer.
+- **Minimal Preview Controls**: Hosts Full Page View and Favorite toggle icons inside the preview area (without the removed rotate, fit-toggle, duplicate Full Page button, or filename caption below the preview).
+- **Real Format Detection**: Detects the actual file format (`JPEG`, `PNG`, `WebP`, `GIF`, `BMP`, `TIFF`, `AVIF`, `SVG`, `HEIF`, or `Unknown`) via magic bytes with header-only `sharp.metadata()` fallback rather than trusting the file extension.
 
-### 🖥️ Lightbox & Fullscreen Slideshow
-- **Interactive Lightbox Modal**: High-resolution viewer with zoom-in/out, image panning, 90° rotation, and fullscreen mode.
-- **Keyboard Controls**: Navigate with Arrow keys (`Left`/`Right`), exit with `Escape`, and toggle slideshow with `Spacebar`.
-- **Automated Slideshow Engine**: Play/Pause slideshow mode with configurable interval timing (1 to 10 seconds per slide).
-- **Overlay Details**: Toggle metadata overlay inside the full-screen view.
+### Full Page Viewer (`LightboxModal.ts`)
+- **Open & Navigate**: Opened via double-click on a grid card or the preview icon. Supports zoom, click-drag panning when zoomed beyond viewport bounds, `ArrowLeft` / `ArrowRight` navigation, and `Escape` close.
+- **In-Viewer Actions**: Favorite/Unfavorite toggle, Delete current image (Trash-first confirmation with auto-advance or close if empty), and **Save As** (destination picker, filename, dynamically probed `sharp.format` targets plus lossless original copy, quality slider for lossy formats, alpha/animation/lossy warnings, overwrite protection, and atomic temp-file write + validation + rename).
 
-### ⚡ Batch Operations
-- **Multi-Selection**: Select individual items or batch select all visible images.
-- **Batch Favoriting**: Star or unstar multiple selected items at once.
-- **Batch Gallery Export**: Add all selected items to any custom gallery in one click.
-- **Metadata Export**: Export metadata of selected items as CSV or JSON files.
-
-### 🎨 Theme & Layout Controls
-- **Dark / Light Mode**: Seamless dark and light visual themes with persistent document root class handling.
-- **Collapsible Sidebars**: Toggle left folder sidebar and right inspector panel for maximum viewing area.
-- **Bottom Status Bar**: Displays filesystem ready state, total item count, filtered count, total batch size, and slider for grid zoom level.
-
-### 🎨 Standalone Static HTML Mockup
-- **Pure Static Export (`/design`)**: A completely standalone static mockup in `/design/index.html` with compiled Tailwind styles (`/design/style.css`) and images (`/design/images`), requiring zero JavaScript or server runtime.
+### Frameless Title Bar & Theming
+- **Window Drag Regions**: `.titlebar`, `.leftSpacer`, and `.rightGroup` use `-webkit-app-region: drag`, allowing window movement from empty areas on both sides of the search bar, while `.centerSearch` and `.controls` stay `no-drag`.
+- **Dark / Light Mode**: CSS custom properties (`variables.css`, `themes/dark.css`, `themes/light.css`) persisted in `localStorage`.
 
 ---
 
-## 3. System Architecture & Codebase Structure
+## 3. Codebase Structure
 
-The application is structured as a full-stack React + Express desktop-class web app with a modular component architecture.
-
-```
+```text
 /
-├── server.ts                  # Node.js Express server with native recursive scanner & Vite middleware
-├── index.html                 # HTML application entry point
-├── metadata.json              # Applet configuration & metadata
-├── package.json               # Dependencies and build scripts
-├── vite.config.ts             # Vite configuration with aliases and HMR handling
-├── tailwind.config.js         # Tailwind CSS configuration including /design folder pathing
-├── postcss.config.js          # PostCSS configuration
-├── forge.config.cjs           # Electron Forge configuration for desktop bundling
-├── /public/
-│   └── sample_images/         # Categorized sample assets (Abstract, Animals, Architecture, etc.)
-├── /design/                   # Standalone pure HTML/CSS UI mockup
-│   ├── index.html             # Standalone static HTML markup
-│   ├── style.css              # Compiled standalone Tailwind stylesheet
-│   └── images/                # Standalone sample image assets
-└── /src/
-    ├── main.tsx               # React application entry point
-    ├── App.tsx                # Central state orchestrator and main layout view
-    ├── index.css              # Global CSS & Tailwind imports
-    ├── types.ts               # Global TypeScript definitions and interfaces
-    └── /components/           # Modular React UI components
-        ├── TitleBar.tsx       # Top window title bar, search, view modes, and theme toggle
-        ├── FolderTree.tsx     # Left sidebar folder tree, quick views, and galleries
-        ├── GalleryView.tsx    # Central media grid, masonry layout, and list view
-        ├── InspectorPanel.tsx # Right sidebar metadata & camera EXIF inspection panel
-        ├── LightboxModal.tsx  # Fullscreen image viewer and slideshow modal
-        ├── BatchToolBar.tsx   # Floating multi-select action toolbar
-        ├── FilterBar.tsx      # Expandable refine filters panel
-        └── StatusBar.tsx      # Bottom status bar with file metrics and grid scaler
+├── electron/
+│   ├── main/
+│   │   ├── index.ts                      # App lifecycle, Squirrel handling, legacy migration, media:// handler
+│   │   ├── windowManager.ts              # Sandboxed frameless BrowserWindow & icon resolution (.ico/.png)
+│   │   ├── ipc/                          # Typed IPC handlers (window, library, gallery, tag, favorite, fileOps)
+│   │   ├── services/                     # File ops, scanner, Chokidar sync, registry, index, thumbnails, snap env
+│   │   └── workers/imageProcessor.worker.ts
+│   └── preload/index.ts                  # contextBridge exposing window.electronAPI
+├── resources/gallery.ico                 # Multi-size Windows icon (16, 32, 48, 256 px)
+├── scripts/                              # build-snap.sh, validate-snap.mjs, build-windows.mjs, validate-windows.mjs, generate-win-icon.mjs
+├── snap/                                 # Snapcraft YAML, desktop entry, PNG icon, launcher wrapper
+├── src/
+│   ├── shared/
+│   │   ├── database/                     # db.ts, migrations.ts, repairImageOwnership.ts
+│   │   ├── types/                        # domain.ts, ipc.ts
+│   │   └── utils/                        # pathUtils.ts
+│   └── renderer/
+│       ├── components/                   # Button, FileOpsDialog, Icon, TreeView
+│       ├── features/                     # title-bar, navigation, explorer, gallery, inspector, settings, status-bar
+│       ├── layouts/                      # AppShell
+│       ├── services/                     # bridge.ts, imageSelector.ts, themeService.ts, thumbnailMemoryCache.ts
+│       ├── stores/                       # uiStore, libraryStore, galleryStore, inspectorStore, selectionStore, storeController
+│       └── styles/                       # variables.css, global.css, themes/
+├── server.ts                             # Express web adapter exposing /api/* and static dist/renderer
+├── forge.config.cjs                      # Electron Forge config (ZIP, Squirrel.Windows, DEB, ASAR unpack rules)
+└── tests/                                # 22 Vitest unit & integration test suites (165 tests)
 ```
 
 ---
 
-## 4. Architectural Details of Key Code Components
+## 4. Data & Persistence Model
 
-### 1. Backend Server (`server.ts`)
-- **Technology**: Node.js, Express, TypeScript.
-- **Functionality**:
-  - Direct native execution using `tsx` in development and bundled CommonJS via `esbuild` in production (`dist/server.cjs`).
-  - **Native Recursive Filesystem Scanning**: `scanDirRecursive()` traverses specified local directories, identifying supported image extensions (`.jpg`, `.png`, `.webp`, `.gif`, `.svg`, `.bmp`, `.avif`).
-  - **Image Analysis**: Reads image headers for dimensions (e.g., SVG `viewBox` parsing and PNG chunk header inspection), formats file sizes, generates color palettes, and attaches camera EXIF metadata structures.
-  - **REST Endpoints**:
-    - `GET /api/images?folder=<path>`: Returns scanned array of `ImageItem` objects.
-    - `GET /api/directories?path=<path>`: Returns folder tree directories.
-  - **Vite Integration**: Operates as Express middleware in development and serves pre-built static assets in production mode.
+### SQLite Schema (`src/shared/database/db.ts` & `migrations.ts`)
+- **`folders`**: Registered roots, display name, canonical path, counts, expanded state, serialized subfolder tree.
+- **`images`**: Indexed file metadata (`id`, `name`, `relative_path`, `absolute_path`, `folder_id`, `subfolder_name`, `extension`, `size_bytes`, `mtime_ms`, `width`, `height`, `dimensions`, `format`, `indexing_status`). Unique index on `absolute_path` prevents duplicate rows.
+- **`thumbnails`**: Persistent cache tracking (`image_id`, `variant`, `cache_path`, `status`, source size/mtime, dimensions, `last_accessed_at`).
+- **`galleries` & `gallery_image`**: User-created collections and many-to-many relations. Initial state is empty (`[]`).
+- **`tags` & `image_tags`**: User-defined tags and many-to-many image relations.
+- **`favorites`**: Starred image records.
+- **`schema_migrations`**: Idempotent non-destructive schema migration history.
 
-### 2. Central State Orchestrator (`src/App.tsx`)
-- **Technology**: React 18, Hooks (`useState`, `useEffect`, `useMemo`).
-- **Responsibilities**:
-  - Holds primary state: `allImages`, `selectedFolder`, `selectedImageIds`, `inspectedImage`, `lightboxImageId`, `galleries`, `filterState`, `sortField`, `sortOrder`, `viewMode`, `darkMode`, `gridSize`.
-  - **Filter Engine**: `useMemo` pipeline computes active images based on folder selection, search query string, extension filter, aspect ratio filter, tag filter, minimum width threshold, and favorites state.
-  - **Local Directory Importer**: `handleLocalFolderScan()` parses HTML5 `FileList` objects from folder upload or drag-and-drop events into application `ImageItem` format.
-  - **Gallery CRUD Handler**: Manages gallery creation, deletion, and item toggling.
-
-### 3. Data Types (`src/types.ts`)
-Defines strict TypeScript interfaces for key models:
-- **`ImageItem`**: Represents a single media asset including `id`, `name`, `path`, `url`, `folder`, `size`, `width`, `height`, `aspectRatio`, `exif`, `palette`, `tags`, and `favorite` state.
-- **`ExifData`**: Camera hardware details (`camera`, `lens`, `iso`, `aperture`, `shutterSpeed`, `focalLength`, `gps`).
-- **`FilterState`**: Object capturing current multi-criteria filter settings.
-- **`Gallery`**: Collection interface containing `id`, `name`, `imageIds`, and `createdAt`.
-
-### 4. UI Components (`src/components/`)
-- **`TitleBar.tsx`**: Window header with VS Code style title, instant search field, theme toggles, slideshow launcher, view mode buttons, and window controls.
-- **`FolderTree.tsx`**: Navigation sidebar rendering Quick Views ("All Images", "Favorites"), folder tree hierarchy with item counters, Custom Gallery manager, and Tag clouds.
-- **`GalleryView.tsx`**: Main display canvas supporting standard grid, masonry, and detailed list layouts, with selection checkmarks, favorite toggles, and double-click handlers.
-- **`InspectorPanel.tsx`**: Sidebar displaying preview image, raw file properties, calculated aspect ratio, mock EXIF camera details, dominant color palette swatches, and editable note textareas.
-- **`LightboxModal.tsx`**: Modal layer offering 1:1 zoom, rotation, panning, slide transitions, and slideshow timers.
-- **`BatchToolBar.tsx`**: Multi-select action overlay offering batch favoriting, batch gallery assignment, and metadata CSV/JSON export.
-- **`FilterBar.tsx`**: Expandable top bar for fine-tuning extensions, minimum resolution widths, and aspect ratios.
-- **`StatusBar.tsx`**: Footer status bar showing item totals, filtered counts, combined filesize, grid scaling slider, and connection state.
+### Platform Data Paths
+- **Web Preview / Dev**: `./gallery.db` (`-wal`, `-shm`) created automatically on first load if missing.
+- **Electron Desktop**: `<userData>/gallery.db`, `<userData>/thumb-cache/`, and `<userData>/images/` (on Linux Snap, stored under `SNAP_USER_COMMON` at `~/snap/gallery/common/`). Legacy `hello-world-electron` data is copied non-destructively on first launch.
 
 ---
 
-## 5. Build and Deployment Pipeline
+## 5. Build & Packaging Pipeline
 
-- **Development**: Started via `npm run dev` (`tsx server.ts`), launching Express server on port `3000` with Vite middleware.
-- **Production Build**: Executed via `npm run build` (`vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs`).
-- **Production Execution**: Started via `npm start` (`node dist/server.cjs`), running a optimized, self-contained Express server serving static assets from `/dist`.
-- **Desktop Bundling**: Configured via `forge.config.cjs` for packaging as a standalone Electron desktop application.
+- **Compile (`npm run build`)**: `esbuild` outputs renderer (`dist/renderer/`), Electron main/preload/worker (`dist/electron/`), and Express server (`dist/server.cjs`).
+- **Windows (`npm run build:win` / `build:win:portable`)**: Electron Forge packages the app using `resources/gallery.ico`, unpacks `.node`/`.dll` native modules (`sqlite3`, `sharp`, `@img`), and builds Squirrel.Windows (`GallerySetup.exe`) and portable `.zip` artifacts on Windows (or with Wine/Mono). `electron/main/index.ts` handles Squirrel install/update/uninstall CLI flags.
+- **Ubuntu Snap (`npm run build:snap`)**: Electron Forge packages Linux output to `out/Gallery-linux-<arch>`, stages to `out/snap-stage/app`, validates strict confinement assets via `scripts/validate-snap.mjs`, and invokes `snapcraft pack`.
+- **Automated Verification**: `npm test` (22 suites, 165 tests) and `npm run lint` (`tsc --noEmit`).
