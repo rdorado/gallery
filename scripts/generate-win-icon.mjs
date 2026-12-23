@@ -5,7 +5,7 @@ import sharp from 'sharp';
 const ROOT = process.cwd();
 const SOURCE_PNG = path.join(ROOT, 'snap', 'gui', 'gallery.png');
 const OUT_ICO = path.join(ROOT, 'resources', 'gallery.ico');
-const SIZES = [16, 32, 48, 256];
+const SIZES = [16, 32, 48, 64, 256];
 
 /**
  * Packs PNG buffers into a standard multi-size Windows ICO file (PNG-in-ICO format,

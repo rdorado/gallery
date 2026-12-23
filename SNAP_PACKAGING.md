@@ -11,7 +11,7 @@ This document covers building, installing, configuring, updating, and uninstalli
 - **Base & Extension**: `core22` with `gnome` extension
 - **Confinement**: `strict`
 - **Architectures**: `amd64`, `arm64` (native addons `sqlite3` and `sharp` are unpacked outside `app.asar` and match the build host architecture; `.dll` is also unpacked for Windows builds)
-- **Icon**: `snap/gui/gallery.png` (512×512 PNG generated from `src/assets/images/minimal_gallery_app_icon_1786119305341.jpg`; note that the legacy root `icon.png` has a corrupted magic byte header `efbfbd504e47` and should not be used for Linux desktop packaging)
+- **Icon**: `snap/gui/gallery.png` (512×512 RGBA PNG generated from `public/assets/aistudio/gallery-violet-g-bright-1024_7a76f824.png` with an opaque white center disc for dark-theme contrast and transparent outer corners; mirrored to root `icon.png` and `src/assets/images/icon.png` with valid PNG headers)
 - **Desktop Entry**: `snap/gui/gallery.desktop` (`Categories=Graphics;Photography;Viewer;`)
 - **Launcher Wrapper**: `snap/local/launch-gallery.sh`
 

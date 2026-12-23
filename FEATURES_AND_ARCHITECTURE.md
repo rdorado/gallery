@@ -63,7 +63,7 @@ This document describes the features, UI modules, data flow, persistence model, 
 │   │   ├── services/                     # File ops, scanner, Chokidar sync, registry, index, thumbnails, snap env
 │   │   └── workers/imageProcessor.worker.ts
 │   └── preload/index.ts                  # contextBridge exposing window.electronAPI
-├── resources/gallery.ico                 # Multi-size Windows icon (16, 32, 48, 256 px)
+├── resources/gallery.ico                 # Multi-size Windows icon (16, 32, 48, 64, 256 px)
 ├── scripts/                              # build-snap.sh, validate-snap.mjs, build-windows.mjs, validate-windows.mjs, generate-win-icon.mjs
 ├── snap/                                 # Snapcraft YAML, desktop entry, PNG icon, launcher wrapper
 ├── src/

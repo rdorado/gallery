@@ -70,7 +70,7 @@ A local-first **Electron** desktop media browser built with **Lit** Web Componen
 │   └── preload/
 │       └── index.ts                      # Typed contextBridge exposing window.electronAPI
 ├── resources/
-│   └── gallery.ico                       # Multi-size Windows icon (16, 32, 48, 256 px)
+│   └── gallery.ico                       # Multi-size Windows icon (16, 32, 48, 64, 256 px)
 ├── scripts/
 │   ├── build-snap.sh                     # Linux Snap build & staging script
 │   ├── build-windows.mjs                 # Cross-platform Windows Electron Forge builder
