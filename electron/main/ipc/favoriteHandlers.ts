@@ -1,13 +1,13 @@
-import { ipcMain } from 'electron';
 import {
   getAllFavorites,
   getFavoriteImageIds,
   saveFavorite,
 } from '../../../src/shared/database/db.js';
 import { IPC_CHANNELS } from './channels.js';
+import { handleTrustedIpc } from './security.js';
 
 export function registerFavoriteHandlers(): void {
-  ipcMain.handle(IPC_CHANNELS.FAVORITES_GET_ALL, async () => {
+  handleTrustedIpc(IPC_CHANNELS.FAVORITES_GET_ALL, async () => {
     const { ids, names } = await getFavoriteImageIds();
     const favorites = await getAllFavorites();
     return {
@@ -18,7 +18,7 @@ export function registerFavoriteHandlers(): void {
     };
   });
 
-  ipcMain.handle(
+  handleTrustedIpc(
     IPC_CHANNELS.FAVORITES_SET,
     async (
       _event,
@@ -30,15 +30,15 @@ export function registerFavoriteHandlers(): void {
         folderId?: string;
       }
     ) => {
-      if (!payload?.imageId) {
+      if (typeof payload?.imageId !== 'string' || !payload.imageId.trim()) {
         throw new Error('imageId is required');
       }
       await saveFavorite(
         payload.imageId,
         Boolean(payload.isFavorite),
-        payload.imageName,
-        payload.relativePath,
-        payload.folderId
+        typeof payload.imageName === 'string' ? payload.imageName : undefined,
+        typeof payload.relativePath === 'string' ? payload.relativePath : undefined,
+        typeof payload.folderId === 'string' ? payload.folderId : undefined
       );
       const { ids, names } = await getFavoriteImageIds();
       return {

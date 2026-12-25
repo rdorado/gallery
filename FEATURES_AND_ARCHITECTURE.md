@@ -6,7 +6,7 @@ This document describes the features, UI modules, data flow, persistence model, 
 
 ## 1. Application Overview
 
-**Gallery** is a local-first desktop image browser built with **Electron 28**, **Lit** Web Components, **Zustand** vanilla stores, **SQLite** (WAL mode), **Sharp**, **Chokidar 6**, and pure **CSS Modules**. It runs natively as a frameless desktop application on **Windows** and **Linux (Ubuntu Snap)**, and provides an **Express** web adapter (`server.ts`) sharing the same backend services and SQLite layer.
+**Gallery** is a local-first desktop image browser built with **Electron 45**, **Lit** Web Components, **Zustand** vanilla stores, **SQLite** (WAL mode), **Sharp**, **Chokidar 6**, and pure **CSS Modules**. It runs natively as a frameless desktop application on **Windows** and **Linux (Ubuntu Snap)**, and provides an **Express** web adapter (`server.ts`) sharing the same backend services and SQLite layer.
 
 ---
 
@@ -17,7 +17,7 @@ This document describes the features, UI modules, data flow, persistence model, 
 - **Canonical Folder Ownership**: Each registered folder and nested subfolder is tracked by canonical path and stable ID. Directories with identical basenames at different paths remain isolated, and child directory images never leak into parent folder views.
 - **Clean Empty Start**: No pre-seeded `gallery.db`, no default galleries, and no bundled sample image directories. `gallery.db` is created empty on first load.
 - **Expand Affordance**: Folder expand chevrons render only when a folder contains subfolders.
-- **Real-Time Watching & Reconciliation**: `fileSystemSyncService.ts` watches registered directories with **Chokidar 6** (loaded via native dynamic `import()` so Electron 28 CJS bundles avoid `ERR_REQUIRE_ESM`), suppresses self-triggered events during in-app file operations, preserves image identity/tags/favorites across renames, and reconciles offline additions/modifications/deletions on startup.
+- **Real-Time Watching & Reconciliation**: `fileSystemSyncService.ts` watches registered directories with **Chokidar 6** (loaded via native dynamic `import()` so Electron CJS bundles avoid `ERR_REQUIRE_ESM`), suppresses self-triggered events during in-app file operations, preserves image identity/tags/favorites across renames, and reconciles offline additions/modifications/deletions on startup.
 - **Permission Safety**: Under strict Snap confinement (`EACCES`/`EPERM`), unreadable directories never trigger false SQLite deletions and display actionable `snap connect` guidance.
 
 ### Virtualized Grid & Persistent Thumbnail Pipeline

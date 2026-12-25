@@ -9,6 +9,7 @@ import type {
   ThumbnailVariant,
 } from '../../../src/shared/types/domain.js';
 import { resolveSafePath } from './fileScanner.js';
+import { isPathInsideDirectory } from '../../../src/shared/utils/pathUtils.js';
 
 export const THUMBNAIL_GENERATOR_VERSION = 1;
 export const DEFAULT_MAX_DISK_BYTES = 256 * 1024 * 1024; // 256 MB
@@ -344,12 +345,8 @@ export class ThumbnailCacheService {
       }
     }
 
-    if (previous?.cache_path && previous.cache_path !== finalPath && fs.existsSync(previous.cache_path)) {
-      try {
-        fs.unlinkSync(previous.cache_path);
-      } catch {
-        // Ignore best-effort cleanup
-      }
+    if (previous?.cache_path && previous.cache_path !== finalPath) {
+      this.unlinkIfInsideCacheDir(previous.cache_path);
     }
 
     await db.run(
@@ -485,6 +482,18 @@ export class ThumbnailCacheService {
     }
   }
 
+  private unlinkIfInsideCacheDir(filePath: string | null | undefined): void {
+    if (!filePath) return;
+    const cacheDir = getThumbnailCacheDir();
+    if (!isPathInsideDirectory(filePath, cacheDir, false)) return;
+    if (!fs.existsSync(filePath)) return;
+    try {
+      fs.unlinkSync(filePath);
+    } catch {
+      // Ignore missing or locked files
+    }
+  }
+
   public async invalidateImage(imageId: string, customDb?: SqliteDb): Promise<void> {
     const db = customDb || (await getDb());
     const rows = await db.all<Array<{ id: string; cache_path: string }>>(
@@ -493,13 +502,7 @@ export class ThumbnailCacheService {
     );
     for (const row of rows || []) {
       this.deleteFromMemoryByKey(row.id);
-      if (row.cache_path && fs.existsSync(row.cache_path)) {
-        try {
-          fs.unlinkSync(row.cache_path);
-        } catch {
-          // Ignore missing files
-        }
-      }
+      this.unlinkIfInsideCacheDir(row.cache_path);
     }
     await db.run(`UPDATE thumbnails SET status = 'Invalidated' WHERE image_id = ?`, imageId);
   }
@@ -512,13 +515,7 @@ export class ThumbnailCacheService {
     );
     for (const row of rows || []) {
       this.deleteFromMemoryByKey(row.id);
-      if (row.cache_path && fs.existsSync(row.cache_path)) {
-        try {
-          fs.unlinkSync(row.cache_path);
-        } catch {
-          // Ignore missing files
-        }
-      }
+      this.unlinkIfInsideCacheDir(row.cache_path);
     }
     await db.run('DELETE FROM thumbnails WHERE image_id = ?', imageId);
   }
@@ -548,13 +545,7 @@ export class ThumbnailCacheService {
       totalBytes -= row.byte_size || 0;
       toDeleteIds.push(row.id);
       this.deleteFromMemoryByKey(row.id);
-      if (row.cache_path && fs.existsSync(row.cache_path)) {
-        try {
-          fs.unlinkSync(row.cache_path);
-        } catch {
-          // Ignore unlink failure
-        }
-      }
+      this.unlinkIfInsideCacheDir(row.cache_path);
       evictedCount++;
     }
 

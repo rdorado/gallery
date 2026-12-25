@@ -465,7 +465,12 @@ export function scanExternalDirectory(
           relativeParts.length > 0
             ? normalizeSubfolderPath(relativeParts.join('/')) || undefined
             : undefined;
-        const stat = fs.statSync(fullPath);
+        let stat: fs.Stats;
+        try {
+          stat = fs.statSync(fullPath);
+        } catch {
+          continue;
+        }
         const parsedDims = parseQuickDimensions(fullPath, ext);
         const relPath = [...relativeParts, entry.name].join('/');
         images.push({

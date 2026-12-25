@@ -1,13 +1,14 @@
-import { BrowserWindow, ipcMain } from 'electron';
+import { BrowserWindow } from 'electron';
 import { IPC_CHANNELS } from './channels.js';
+import { handleTrustedIpc, onTrustedIpc } from './security.js';
 
 export function registerWindowHandlers(): void {
-  ipcMain.on(IPC_CHANNELS.WINDOW_MINIMIZE, (event) => {
+  onTrustedIpc(IPC_CHANNELS.WINDOW_MINIMIZE, (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     win?.minimize();
   });
 
-  ipcMain.handle(IPC_CHANNELS.WINDOW_MAXIMIZE, (event) => {
+  handleTrustedIpc(IPC_CHANNELS.WINDOW_MAXIMIZE, (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) return false;
     if (win.isMaximized()) {
@@ -18,12 +19,12 @@ export function registerWindowHandlers(): void {
     return win.isMaximized();
   });
 
-  ipcMain.on(IPC_CHANNELS.WINDOW_CLOSE, (event) => {
+  onTrustedIpc(IPC_CHANNELS.WINDOW_CLOSE, (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     win?.close();
   });
 
-  ipcMain.handle(IPC_CHANNELS.WINDOW_IS_MAXIMIZED, (event) => {
+  handleTrustedIpc(IPC_CHANNELS.WINDOW_IS_MAXIMIZED, (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     return win?.isMaximized() ?? false;
   });

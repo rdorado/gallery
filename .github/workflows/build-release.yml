@@ -1,0 +1,397 @@
+name: Build and Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: 'Optional note for this manual test build'
+        required: false
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: '22'
+  BUN_VERSION: '1.4.5'
+  ARTIFACT_RETENTION_DAYS: 14
+
+jobs:
+  validate:
+    name: Validate, Lint, Test & Build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      windows_installer: ${{ steps.meta.outputs.windows_installer }}
+      windows_portable: ${{ steps.meta.outputs.windows_portable }}
+      ubuntu_deb: ${{ steps.meta.outputs.ubuntu_deb }}
+      ubuntu_snap: ${{ steps.meta.outputs.ubuntu_snap }}
+      linux_appimage: ${{ steps.meta.outputs.linux_appimage }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Cache Bun packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Validate version and release tag
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            node scripts/validate-ci-artifacts.mjs --check-version --tag="$REF_NAME" --github-output
+          else
+            node scripts/validate-ci-artifacts.mjs --check-version --github-output
+          fi
+
+      - name: Type-check
+        run: npm run lint
+
+      - name: Run automated tests
+        run: npm test
+
+      - name: Build production bundles
+        run: npm run build
+
+      - name: Validate production bundles and packaging configs
+        run: |
+          node scripts/validate-ci-artifacts.mjs --check-dist
+          npm run win:validate
+          npm run snap:validate
+
+  build-windows:
+    name: Build Windows (NSIS + Portable)
+    needs: validate
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Cache Bun and Electron downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/AppData/Local/electron/Cache
+          key: win-${{ hashFiles('bun.lock', 'package.json') }}
+          restore-keys: |
+            win-
+
+      - name: Prepare log directory
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force -Path out/logs | Out-Null
+
+      - name: Install dependencies (frozen lockfile)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          bun install --frozen-lockfile 2>&1 | Tee-Object -FilePath out/logs/install.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build production bundles
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm run build 2>&1 | Tee-Object -FilePath out/logs/build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/validate-ci-artifacts.mjs --check-dist
+
+      - name: Package Electron app (win32-x64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npx electron-forge package --platform=win32 --arch=x64 2>&1 | Tee-Object -FilePath out/logs/forge-package.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/validate-ci-artifacts.mjs --check-packaged=out/Gallery-win32-x64
+
+      - name: Ensure NSIS (makensis) is installed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $found = Get-Command makensis -ErrorAction SilentlyContinue
+          if (-not $found -and -not (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Build NSIS installer and portable executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/build-win-nsis.mjs --arch=x64 --stage-dir=out/Gallery-win32-x64 --out-dir=out/release 2>&1 | Tee-Object -FilePath out/logs/nsis.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/validate-ci-artifacts.mjs --check-artifacts=out/release --platform=win
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installer
+          path: out/release/${{ needs.validate.outputs.windows_installer }}
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+          if-no-files-found: error
+
+      - name: Upload Windows portable artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-portable
+          path: out/release/${{ needs.validate.outputs.windows_portable }}
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+          if-no-files-found: error
+
+      - name: Upload Windows build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-windows
+          path: out/logs/
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+          if-no-files-found: ignore
+
+  build-ubuntu:
+    name: Build Ubuntu (DEB + Snap + AppImage)
+    needs: validate
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Cache Bun, Electron, and appimagetool
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/.cache/electron
+            out/ci-tools
+          key: linux-${{ hashFiles('bun.lock', 'package.json') }}
+          restore-keys: |
+            linux-
+
+      - name: Prepare output and log directories
+        run: mkdir -p out/logs out/release
+
+      - name: Install system packaging tools
+        run: |
+          set -o pipefail
+          sudo apt-get update 2>&1 | tee out/logs/apt.log
+          sudo apt-get install -y --no-install-recommends dpkg fakeroot file squashfs-tools curl ca-certificates 2>&1 | tee -a out/logs/apt.log
+
+      - name: Install dependencies (frozen lockfile)
+        run: |
+          set -o pipefail
+          bun install --frozen-lockfile 2>&1 | tee out/logs/install.log
+
+      - name: Build production bundles
+        run: |
+          set -o pipefail
+          npm run build 2>&1 | tee out/logs/build.log
+          node scripts/validate-ci-artifacts.mjs --check-dist
+
+      - name: Build Debian package (.deb) and packaged Linux app
+        env:
+          DEB_NAME: ${{ needs.validate.outputs.ubuntu_deb }}
+        run: |
+          set -o pipefail
+          npx electron-forge make --platform=linux --arch=x64 --targets=@electron-forge/maker-deb 2>&1 | tee out/logs/forge-deb.log
+          node scripts/validate-ci-artifacts.mjs --check-packaged=out/Gallery-linux-x64
+          DEB_SRC="$(find out/make/deb -type f -name '*.deb' | head -n 1)"
+          if [ -z "$DEB_SRC" ]; then
+            echo "ERROR: No .deb package found under out/make/deb" >&2
+            exit 1
+          fi
+          cp -f "$DEB_SRC" "out/release/${DEB_NAME}"
+
+      - name: Build AppImage (.AppImage)
+        run: |
+          set -o pipefail
+          bash scripts/build-linux-appimage.sh out/Gallery-linux-x64 out/release 2>&1 | tee out/logs/appimage.log
+
+      - name: Install Snapcraft
+        run: |
+          set -o pipefail
+          sudo snap install snapcraft --classic 2>&1 | tee out/logs/snap-install.log
+
+      - name: Build Snap package (.snap)
+        env:
+          SNAP_NAME: ${{ needs.validate.outputs.ubuntu_snap }}
+        run: |
+          set -o pipefail
+          chmod +x snap/local/launch-gallery.sh scripts/build-snap.sh
+          SKIP_BUILD=1 SKIP_PACKAGE=1 SNAPCRAFT_PACK_ARGS="--destructive-mode" bash scripts/build-snap.sh amd64 2>&1 | tee out/logs/snap-build.log
+          SNAP_SRC="$(find out/snap -maxdepth 1 -type f -name '*.snap' | head -n 1)"
+          if [ -z "$SNAP_SRC" ]; then
+            echo "ERROR: No .snap package found under out/snap" >&2
+            exit 1
+          fi
+          cp -f "$SNAP_SRC" "out/release/${SNAP_NAME}"
+
+      - name: Validate Linux release artifacts
+        run: node scripts/validate-ci-artifacts.mjs --check-artifacts=out/release --platform=linux
+
+      - name: Upload Ubuntu DEB artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ubuntu-deb
+          path: out/release/${{ needs.validate.outputs.ubuntu_deb }}
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+          if-no-files-found: error
+
+      - name: Upload Ubuntu Snap artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ubuntu-snap
+          path: out/release/${{ needs.validate.outputs.ubuntu_snap }}
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+          if-no-files-found: error
+
+      - name: Upload Linux AppImage artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-appimage
+          path: out/release/${{ needs.validate.outputs.linux_appimage }}
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+          if-no-files-found: error
+
+      - name: Upload Ubuntu build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-ubuntu
+          path: out/logs/
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+          if-no-files-found: ignore
+
+  release:
+    name: Create GitHub Release
+    needs: [validate, build-windows, build-ubuntu]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Validate release artifacts and generate SHA256SUMS.txt
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          node scripts/validate-ci-artifacts.mjs --check-version --tag="$RELEASE_TAG"
+          node scripts/validate-ci-artifacts.mjs --check-artifacts=release-artifacts --platform=all
+          (
+            cd release-artifacts
+            sha256sum Gallery-* > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+          IS_PRERELEASE: ${{ needs.validate.outputs.is_prerelease }}
+          REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$RELEASE_TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "ERROR: GitHub Release ${RELEASE_TAG} already exists. Refusing to overwrite or duplicate it." >&2
+            exit 1
+          fi
+
+          EXTRA_ARGS=()
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            EXTRA_ARGS+=(--prerelease)
+          fi
+
+          cat > release-notes.md <<EOF
+          ## Gallery ${RELEASE_TAG}
+
+          ### Downloads
+          - **Windows Installer (NSIS):** \`Gallery-${RELEASE_VERSION}-Setup.exe\`
+          - **Windows Portable:** \`Gallery-${RELEASE_VERSION}-Portable.exe\`
+          - **Ubuntu / Debian Package:** \`Gallery-${RELEASE_VERSION}-amd64.deb\`
+          - **Ubuntu Snap Package:** \`Gallery-${RELEASE_VERSION}-amd64.snap\`
+          - **Linux Portable AppImage:** \`Gallery-${RELEASE_VERSION}-x86_64.AppImage\`
+          - **Checksums:** \`SHA256SUMS.txt\`
+
+          ### Notes
+          - Builds are currently **unsigned**. Windows SmartScreen may show an unrecognized app warning during beta testing.
+          - Production builds run completely offline and do not require port 3000 or Node.js.
+          - User data (SQLite database and thumbnail cache) is preserved across upgrades and uninstall.
+          - For Snap external drive access, run: \`sudo snap connect gallery:removable-media\`.
+          - See \`docs/RELEASING.md\` for checksum verification, installation, upgrade, and troubleshooting instructions.
+          EOF
+
+          gh release create "$RELEASE_TAG" \
+            --repo "$REPO" \
+            --title "Gallery ${RELEASE_TAG}" \
+            --notes-file release-notes.md \
+            "${EXTRA_ARGS[@]}" \
+            release-artifacts/Gallery-* \
+            release-artifacts/SHA256SUMS.txt

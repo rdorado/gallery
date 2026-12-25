@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, ipcMain } from 'electron';
+import { BrowserWindow, dialog } from 'electron';
 import { getFavoriteImageIds } from '../../../src/shared/database/db.js';
 import type {
   FolderItem,
@@ -15,8 +15,15 @@ import {
 import { galleryDataService } from '../services/galleryDataService.js';
 import { imageWorkerHost } from '../services/imageWorkerHost.js';
 import { IPC_CHANNELS } from './channels.js';
+import { handleTrustedIpc } from './security.js';
 
 let syncSubscribed = false;
+
+const ALLOWED_WORKER_TASK_TYPES = new Set([
+  'generate-thumbnail',
+  'extract-metadata',
+  'python-pipeline',
+]);
 
 function ensureSyncBroadcast(): void {
   if (syncSubscribed) return;
@@ -34,7 +41,7 @@ function ensureSyncBroadcast(): void {
 export function registerLibraryHandlers(): void {
   ensureSyncBroadcast();
 
-  ipcMain.handle(IPC_CHANNELS.LIBRARY_OPEN_DIALOG, async (event) => {
+  handleTrustedIpc(IPC_CHANNELS.LIBRARY_OPEN_DIALOG, async (event) => {
     const owner = BrowserWindow.fromWebContents(event.sender);
     const result = owner
       ? await dialog.showOpenDialog(owner, { properties: ['openDirectory'] })
@@ -48,25 +55,25 @@ export function registerLibraryHandlers(): void {
     return galleryDataService.registerDirectoryImport(imported);
   });
 
-  ipcMain.handle(IPC_CHANNELS.LIBRARY_GET_FOLDERS, async () => {
+  handleTrustedIpc(IPC_CHANNELS.LIBRARY_GET_FOLDERS, async () => {
     return galleryDataService.getFolders();
   });
 
-  ipcMain.handle(IPC_CHANNELS.LIBRARY_SAVE_FOLDERS, async (_event, folders: unknown) => {
+  handleTrustedIpc(IPC_CHANNELS.LIBRARY_SAVE_FOLDERS, async (_event, folders: unknown) => {
     if (!Array.isArray(folders)) {
       throw new Error('Invalid folders payload');
     }
     return galleryDataService.saveFolders(folders as FolderItem[]);
   });
 
-  ipcMain.handle(IPC_CHANNELS.LIBRARY_DELETE_FOLDER, async (_event, id: unknown) => {
+  handleTrustedIpc(IPC_CHANNELS.LIBRARY_DELETE_FOLDER, async (_event, id: unknown) => {
     if (typeof id !== 'string' || !id.trim()) {
       throw new Error('Folder ID is required');
     }
     return galleryDataService.deleteFolder(id);
   });
 
-  ipcMain.handle(
+  handleTrustedIpc(
     IPC_CHANNELS.LIBRARY_GET_IMAGES,
     async (_event, folder?: unknown, subfolder?: unknown) => {
       const folderArg = typeof folder === 'string' && folder.trim() ? folder : undefined;
@@ -95,7 +102,7 @@ export function registerLibraryHandlers(): void {
     }
   );
 
-  ipcMain.handle(
+  handleTrustedIpc(
     IPC_CHANNELS.LIBRARY_QUERY_IMAGES,
     async (_event, query: PaginatedImagesQuery) => {
       if (!query || typeof query !== 'object') {
@@ -105,12 +112,12 @@ export function registerLibraryHandlers(): void {
     }
   );
 
-  ipcMain.handle(IPC_CHANNELS.LIBRARY_RECONCILE, async (_event, folderId?: unknown) => {
+  handleTrustedIpc(IPC_CHANNELS.LIBRARY_RECONCILE, async (_event, folderId?: unknown) => {
     const idArg = typeof folderId === 'string' && folderId.trim() ? folderId : undefined;
     return galleryDataService.reconcile(idArg);
   });
 
-  ipcMain.handle(
+  handleTrustedIpc(
     IPC_CHANNELS.LIBRARY_UPLOAD_IMAGES,
     async (
       _event,
@@ -132,7 +139,7 @@ export function registerLibraryHandlers(): void {
     }
   );
 
-  ipcMain.handle(
+  handleTrustedIpc(
     IPC_CHANNELS.THUMBNAIL_REQUEST_BATCH,
     async (
       _event,
@@ -145,20 +152,25 @@ export function registerLibraryHandlers(): void {
     }
   );
 
-  ipcMain.handle(IPC_CHANNELS.THUMBNAIL_CANCEL, async (_event, imageIds?: unknown) => {
+  handleTrustedIpc(IPC_CHANNELS.THUMBNAIL_CANCEL, async (_event, imageIds?: unknown) => {
     const list = Array.isArray(imageIds)
       ? imageIds.filter((id): id is string => typeof id === 'string')
       : undefined;
     galleryDataService.cancelThumbnailTasks(list);
   });
 
-  ipcMain.handle(IPC_CHANNELS.THUMBNAIL_INVALIDATE, async (_event, imageId?: unknown) => {
+  handleTrustedIpc(IPC_CHANNELS.THUMBNAIL_INVALIDATE, async (_event, imageId?: unknown) => {
     const idArg = typeof imageId === 'string' && imageId.trim() ? imageId : undefined;
     await galleryDataService.invalidateThumbnailCache(idArg);
   });
 
-  ipcMain.handle(IPC_CHANNELS.WORKER_PROCESS_IMAGE, async (_event, task: ImageProcessTask) => {
-    if (!task || typeof task.filePath !== 'string') {
+  handleTrustedIpc(IPC_CHANNELS.WORKER_PROCESS_IMAGE, async (_event, task: ImageProcessTask) => {
+    if (
+      !task ||
+      typeof task.filePath !== 'string' ||
+      !task.filePath.trim() ||
+      !ALLOWED_WORKER_TASK_TYPES.has(task.type)
+    ) {
       return { success: false, error: 'Invalid worker task payload' };
     }
     return imageWorkerHost.runTask(task);

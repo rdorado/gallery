@@ -36,6 +36,45 @@ export function resetDbInstance(): void {
   dbPromise = null;
 }
 
+export async function closeDb(): Promise<void> {
+  if (!dbPromise) return;
+  const activePromise = dbPromise;
+  dbPromise = null;
+  try {
+    const db = await activePromise;
+    try {
+      await db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      // Best-effort WAL checkpoint before closing
+    }
+    await db.close();
+  } catch {
+    // Ignore close errors on already-closed or failed connections
+  }
+}
+
+export function backupCorruptDatabaseFiles(dbPath: string): string[] {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const backedUp: string[] = [];
+  for (const suffix of ['', '-wal', '-shm']) {
+    const target = `${dbPath}${suffix}`;
+    if (!fs.existsSync(target)) continue;
+    const backupPath = `${target}.corrupt-${stamp}`;
+    try {
+      fs.renameSync(target, backupPath);
+      backedUp.push(backupPath);
+    } catch {
+      try {
+        fs.copyFileSync(target, backupPath);
+        backedUp.push(backupPath);
+      } catch {
+        // Best-effort preservation
+      }
+    }
+  }
+  return backedUp;
+}
+
 export function ensureFolderInfo(folder: FolderItem): FolderItem {
   return {
     ...folder,
@@ -49,60 +88,6 @@ export async function ensureTables(db: SqliteDb): Promise<void> {
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
     PRAGMA busy_timeout = 5000;
-
-    CREATE TABLE IF NOT EXISTS folders (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      path TEXT,
-      item_count INTEGER DEFAULT 0,
-      expanded INTEGER DEFAULT 1,
-      subfolders_json TEXT DEFAULT '[]',
-      sort_order INTEGER DEFAULT 0
-    );
-    CREATE TABLE IF NOT EXISTS galleries (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      item_count INTEGER DEFAULT 0,
-      color_class TEXT DEFAULT 'text-indigo-400',
-      sort_order INTEGER DEFAULT 0
-    );
-    CREATE TABLE IF NOT EXISTS images (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      relative_path TEXT,
-      folder_id TEXT,
-      FOREIGN KEY (folder_id) REFERENCES folders (id) ON DELETE CASCADE
-    );
-    CREATE TABLE IF NOT EXISTS gallery_image (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      gallery_id TEXT NOT NULL,
-      image_id TEXT NOT NULL,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (gallery_id) REFERENCES galleries (id) ON DELETE CASCADE,
-      FOREIGN KEY (image_id) REFERENCES images (id) ON DELETE CASCADE,
-      UNIQUE(gallery_id, image_id)
-    );
-    CREATE TABLE IF NOT EXISTS tags (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL UNIQUE,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
-    CREATE TABLE IF NOT EXISTS image_tags (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      tag_id TEXT NOT NULL,
-      image_id TEXT NOT NULL,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (tag_id) REFERENCES tags (id) ON DELETE CASCADE,
-      FOREIGN KEY (image_id) REFERENCES images (id) ON DELETE CASCADE,
-      UNIQUE(tag_id, image_id)
-    );
-    CREATE TABLE IF NOT EXISTS favorites (
-      image_id TEXT PRIMARY KEY,
-      image_name TEXT,
-      relative_path TEXT,
-      folder_id TEXT,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
   `);
 
   await runMigrations(db);
@@ -141,10 +126,11 @@ export async function getDb(overridePath?: string): Promise<SqliteDb> {
         const message = err instanceof Error ? err.message : String(err);
         const code = (err as { code?: string } | null)?.code;
         if (code === 'SQLITE_CORRUPT' || message.includes('malformed')) {
-          console.warn('SQLite database is corrupt, recreating:', dbPath);
-          if (fs.existsSync(dbPath)) {
-            fs.unlinkSync(dbPath);
-          }
+          const backups = backupCorruptDatabaseFiles(dbPath);
+          console.warn(
+            'SQLite database is corrupt; backed up before recreating:',
+            backups.length > 0 ? backups : dbPath
+          );
           const db = await open({
             filename: dbPath,
             driver: sqlite3.Database,
@@ -160,9 +146,7 @@ export async function getDb(overridePath?: string): Promise<SqliteDb> {
     dbPromise = initDb();
   }
 
-  const instance = await dbPromise;
-  await ensureTables(instance);
-  return instance;
+  return dbPromise;
 }
 
 const dbTransactionLocks = new WeakMap<SqliteDb, Promise<void>>();

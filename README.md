@@ -109,9 +109,9 @@ A local-first **Electron** desktop media browser built with **Lit** Web Componen
 
 ## Prerequisites
 
-- **Node.js**: `v18.0.0` or higher
+- **Node.js**: `v22.13.0` or higher
 - **npm**: Included with Node.js
-- *(Linux builds/runs)*: Standard desktop runtime libraries (`libgtk-3`, `libnss3`, `libasound2`) required by Electron 28.
+- *(Linux builds/runs)*: Standard desktop runtime libraries (`libgtk-3`, `libnss3`, `libasound2`) required by Electron 45.
 - *(Ubuntu Snap packaging)*: Ubuntu with `snapcraft` and `lxd` (or Multipass).
 - *(Windows installer packaging)*: Windows host recommended (cross-compiling `.exe` installers from Linux/macOS requires `wine` and `mono`).
 

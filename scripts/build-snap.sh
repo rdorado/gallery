@@ -20,21 +20,26 @@ if [ "$TARGET_ARCH" != "amd64" ] && [ "$TARGET_ARCH" != "arm64" ]; then
   exit 1
 fi
 
-echo "==> Building Gallery production bundles..."
-npm run build
+if [ "${SKIP_BUILD:-0}" != "1" ]; then
+  echo "==> Building Gallery production bundles..."
+  npm run build
+fi
 
 echo "==> Validating Snapcraft configuration and desktop assets..."
 chmod +x snap/local/launch-gallery.sh
 node scripts/validate-snap.mjs
 
-echo "==> Packaging Electron application for linux/${TARGET_ARCH}..."
 case "$TARGET_ARCH" in
   amd64) FORGE_ARCH="x64" ;;
   arm64) FORGE_ARCH="arm64" ;;
 esac
-npx electron-forge package --platform=linux --arch="$FORGE_ARCH"
 
 PACKAGED_DIR="out/Gallery-linux-${FORGE_ARCH}"
+if [ "${SKIP_PACKAGE:-0}" != "1" ]; then
+  echo "==> Packaging Electron application for linux/${TARGET_ARCH}..."
+  npx electron-forge package --platform=linux --arch="$FORGE_ARCH"
+fi
+
 if [ ! -d "$PACKAGED_DIR" ]; then
   echo "Expected Electron Forge output directory not found: $PACKAGED_DIR" >&2
   exit 1
@@ -68,7 +73,8 @@ if ! command -v snapcraft >/dev/null 2>&1; then
 fi
 
 echo "==> Building Snap package with Snapcraft (${TARGET_ARCH})..."
-snapcraft pack
+# shellcheck disable=SC2086
+snapcraft pack ${SNAPCRAFT_PACK_ARGS:-}
 
 mkdir -p out/snap
 SNAP_FOUND=0

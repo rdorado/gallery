@@ -131,7 +131,12 @@ export class ImageIndexService {
     const resolved = path.resolve(fullPath);
     if (!fs.existsSync(resolved)) return null;
 
-    const stat = fs.statSync(resolved);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(resolved);
+    } catch {
+      return null;
+    }
     if (!stat.isFile()) return null;
 
     const ext = path.extname(resolved).toLowerCase();

@@ -1,16 +1,17 @@
-import fs from 'fs';
-import path from 'path';
 import { app, net, protocol } from 'electron';
 import { pathToFileURL } from 'url';
-import { configureDbPath } from '../../src/shared/database/db.js';
+import { closeDb, configureDbPath, getAllFolders } from '../../src/shared/database/db.js';
 import { registerAllIpcHandlers } from './ipc/index.js';
 import {
   configureImagesBaseDir,
   getImagesBaseDir,
-  resolveSafePath,
 } from './services/fileScanner.js';
 import { galleryDataService } from './services/galleryDataService.js';
 import { imageWorkerHost } from './services/imageWorkerHost.js';
+import {
+  resolveAllowedExternalMediaPath,
+  resolveAllowedLocalMediaPath,
+} from './services/mediaProtocolSecurity.js';
 import {
   getLegacyLinuxDataDirs,
   migrateLegacySnapData,
@@ -40,10 +41,9 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 function registerMediaProtocol(): void {
-  const baseDir = getImagesBaseDir();
-
   protocol.handle('media', async (request) => {
     try {
+      const baseDir = getImagesBaseDir();
       const parsed = new URL(request.url);
       if (parsed.hostname === 'thumb') {
         const cacheKey = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
@@ -61,20 +61,20 @@ function registerMediaProtocol(): void {
         const relSegments = decodeURIComponent(parsed.pathname)
           .split('/')
           .filter(Boolean);
-        const targetPath = resolveSafePath(baseDir, ...relSegments);
-        if (fs.existsSync(targetPath)) {
-          return net.fetch(pathToFileURL(targetPath).toString());
+        const validation = resolveAllowedLocalMediaPath(baseDir, relSegments);
+        if (validation.allowed && validation.resolvedPath) {
+          return net.fetch(pathToFileURL(validation.resolvedPath).toString());
         }
       } else if (parsed.hostname === 'external') {
-        let rawExternal = decodeURIComponent(parsed.pathname);
-        if (/^\/+[A-Za-z]:/.test(rawExternal)) {
-          rawExternal = rawExternal.replace(/^\/+/, '');
-        } else if (rawExternal.startsWith('//')) {
-          rawExternal = rawExternal.replace(/^\/+/, '/');
-        }
-        const resolved = path.resolve(rawExternal);
-        if (fs.existsSync(resolved)) {
-          return net.fetch(pathToFileURL(resolved).toString());
+        const folders = await getAllFolders();
+        const registeredRoots = folders.map((f) => f.path);
+        const validation = resolveAllowedExternalMediaPath(
+          parsed.pathname,
+          registeredRoots,
+          baseDir
+        );
+        if (validation.allowed && validation.resolvedPath) {
+          return net.fetch(pathToFileURL(validation.resolvedPath).toString());
         }
       }
     } catch {
@@ -107,6 +107,9 @@ const singleInstanceLock = isHandlingSquirrel ? false : app.requestSingleInstanc
 if (!singleInstanceLock) {
   app.quit();
 } else {
+  let isShuttingDown = false;
+  let shutdownCompleted = false;
+
   app.on('second-instance', () => {
     createMainWindow();
   });
@@ -145,8 +148,21 @@ if (!singleInstanceLock) {
     }
   });
 
-  app.on('before-quit', () => {
-    void galleryDataService.shutdown();
-    void imageWorkerHost.terminate();
+  app.on('before-quit', (event) => {
+    if (shutdownCompleted) return;
+    event.preventDefault();
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+
+    void Promise.allSettled([
+      galleryDataService.shutdown(),
+      imageWorkerHost.terminate(),
+    ])
+      .then(() => closeDb())
+      .catch(() => {})
+      .finally(() => {
+        shutdownCompleted = true;
+        app.quit();
+      });
   });
 }

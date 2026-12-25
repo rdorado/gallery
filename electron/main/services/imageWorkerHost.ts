@@ -7,7 +7,10 @@ import { executeImageTask } from '../workers/imageProcessor.worker.js';
 interface PendingJob {
   resolve: (value: ImageProcessResult) => void;
   reject: (reason?: unknown) => void;
+  timer: ReturnType<typeof setTimeout>;
 }
+
+const DEFAULT_TASK_TIMEOUT_MS = 30_000;
 
 /**
  * Manages background worker_threads execution for non-blocking media metadata
@@ -17,6 +20,14 @@ export class ImageWorkerHost {
   private worker: Worker | null = null;
   private pendingJobs = new Map<string, PendingJob>();
   private jobCounter = 0;
+
+  private rejectAllPending(err: Error): void {
+    for (const [, pending] of this.pendingJobs) {
+      clearTimeout(pending.timer);
+      pending.reject(err);
+    }
+    this.pendingJobs.clear();
+  }
 
   private ensureWorker(): Worker | null {
     if (process.env.NODE_ENV === 'test') {
@@ -39,38 +50,36 @@ export class ImageWorkerHost {
       worker.on('message', (msg: { id: string; result: ImageProcessResult }) => {
         const pending = this.pendingJobs.get(msg.id);
         if (pending) {
+          clearTimeout(pending.timer);
           this.pendingJobs.delete(msg.id);
           pending.resolve(msg.result);
         }
       });
 
       worker.on('error', (err) => {
-        for (const [, pending] of this.pendingJobs) {
-          pending.reject(err);
-        }
-        this.pendingJobs.clear();
+        this.rejectAllPending(err);
         this.worker = null;
       });
 
       worker.on('exit', (code) => {
         if (this.pendingJobs.size > 0) {
-          const exitErr = new Error(`Image worker exited unexpectedly (code ${code})`);
-          for (const [, pending] of this.pendingJobs) {
-            pending.reject(exitErr);
-          }
-          this.pendingJobs.clear();
+          this.rejectAllPending(new Error(`Image worker exited unexpectedly (code ${code})`));
         }
         this.worker = null;
       });
 
       this.worker = worker;
       return worker;
-    } catch {
+    } catch (err) {
+      console.warn('[ImageWorkerHost] Failed to start worker thread; falling back in-process:', err);
       return null;
     }
   }
 
-  public async runTask(task: ImageProcessTask): Promise<ImageProcessResult> {
+  public async runTask(
+    task: ImageProcessTask,
+    timeoutMs: number = DEFAULT_TASK_TIMEOUT_MS
+  ): Promise<ImageProcessResult> {
     const worker = this.ensureWorker();
     if (!worker) {
       // Fallback to in-process async execution when compiled worker CJS is unavailable (e.g., tests)
@@ -79,17 +88,26 @@ export class ImageWorkerHost {
 
     const id = `job-${++this.jobCounter}`;
     return new Promise<ImageProcessResult>((resolve, reject) => {
-      this.pendingJobs.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        const pending = this.pendingJobs.get(id);
+        if (!pending) return;
+        this.pendingJobs.delete(id);
+        pending.reject(new Error(`Image worker task timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      this.pendingJobs.set(id, { resolve, reject, timer });
       worker.postMessage({ id, task });
     });
   }
 
   public async terminate(): Promise<void> {
     if (this.worker) {
-      await this.worker.terminate();
+      const w = this.worker;
       this.worker = null;
+      this.rejectAllPending(new Error('Image worker terminated during shutdown'));
+      await w.terminate();
+      return;
     }
-    this.pendingJobs.clear();
+    this.rejectAllPending(new Error('Image worker terminated during shutdown'));
   }
 }
 

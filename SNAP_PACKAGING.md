@@ -4,7 +4,7 @@ This document covers building, installing, configuring, updating, and uninstalli
 
 ## Packaging Overview
 
-- **Framework & Build System**: Electron `28.3.3` + `esbuild` + Electron Forge `7.11.2` (`forge.config.cjs`)
+- **Framework & Build System**: Electron `45.8.2` + `esbuild` + Electron Forge `8.1.2` (`forge.config.cjs`)
 - **Snap Name**: `gallery`
 - **Display Name**: `Gallery`
 - **Version**: `1.0.0` (kept in sync with `package.json`)
@@ -122,7 +122,7 @@ Original files are never modified or deleted.
 
 ### Startup Notes (Ubuntu Snap)
 
-- `chokidar@6` (ESM-only) is loaded via a native dynamic `import()` inside the Electron CJS main process bundle to prevent `ERR_REQUIRE_ESM` on Electron 28.
+- `chokidar@6` (ESM-only) is loaded via a native dynamic `import()` inside the Electron CJS main process bundle to prevent `ERR_REQUIRE_ESM`.
 - The launcher (`snap/local/launch-gallery.sh`) strips `canberra-gtk-module` from `GTK_MODULES` to avoid harmless missing-module warnings while keeping strict confinement and GPU acceleration enabled.
 
 ## Updating Through a Newer Local Build

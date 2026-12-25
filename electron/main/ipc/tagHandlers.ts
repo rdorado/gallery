@@ -1,4 +1,3 @@
-import { ipcMain } from 'electron';
 import {
   getAllImageTagRelations,
   getImageTags,
@@ -6,18 +5,19 @@ import {
   saveImageTagRelation,
 } from '../../../src/shared/database/db.js';
 import { IPC_CHANNELS } from './channels.js';
+import { handleTrustedIpc } from './security.js';
 
 export function registerTagHandlers(): void {
-  ipcMain.handle(IPC_CHANNELS.TAGS_GET_ALL, async () => getAllImageTagRelations());
+  handleTrustedIpc(IPC_CHANNELS.TAGS_GET_ALL, async () => getAllImageTagRelations());
 
-  ipcMain.handle(IPC_CHANNELS.TAGS_GET_BY_IMAGE, async (_event, imageId: unknown) => {
+  handleTrustedIpc(IPC_CHANNELS.TAGS_GET_BY_IMAGE, async (_event, imageId: unknown) => {
     if (typeof imageId !== 'string' || !imageId.trim()) {
       return [];
     }
     return getImageTags(imageId);
   });
 
-  ipcMain.handle(
+  handleTrustedIpc(
     IPC_CHANNELS.TAGS_ADD,
     async (
       _event,
@@ -26,7 +26,12 @@ export function registerTagHandlers(): void {
         image: { id: string; name: string; folderName?: string; src?: string };
       }
     ) => {
-      if (!payload?.tagName || !payload?.image?.id) {
+      if (
+        typeof payload?.tagName !== 'string' ||
+        !payload.tagName.trim() ||
+        typeof payload?.image?.id !== 'string' ||
+        !payload.image.id.trim()
+      ) {
         throw new Error('tagName and image are required');
       }
       await saveImageTagRelation(payload.tagName, payload.image);
@@ -34,10 +39,15 @@ export function registerTagHandlers(): void {
     }
   );
 
-  ipcMain.handle(
+  handleTrustedIpc(
     IPC_CHANNELS.TAGS_REMOVE,
     async (_event, payload: { tagName: string; imageId: string }) => {
-      if (!payload?.tagName || !payload?.imageId) {
+      if (
+        typeof payload?.tagName !== 'string' ||
+        !payload.tagName.trim() ||
+        typeof payload?.imageId !== 'string' ||
+        !payload.imageId.trim()
+      ) {
         throw new Error('tagName and imageId are required');
       }
       await removeImageTagRelation(payload.tagName, payload.imageId);

@@ -11,7 +11,6 @@ import { GalleryDataService } from '../electron/main/services/galleryDataService
 import { ImageIndexService } from '../electron/main/services/imageIndexService.js';
 import { thumbnailCacheService } from '../electron/main/services/thumbnailCacheService.js';
 import { ensureTables } from '../src/shared/database/db.js';
-import { runMigrations } from '../src/shared/database/migrations.js';
 import { repairImageOwnershipAndDuplicates } from '../src/shared/database/repairImageOwnership.js';
 import '../src/renderer/features/explorer/AppSidebar.js';
 import type { AppSidebar } from '../src/renderer/features/explorer/AppSidebar.js';
@@ -378,8 +377,8 @@ describe('Parent / Child Image Ownership & Duplicate Prevention', () => {
       `INSERT INTO thumbnails (id, image_id, variant, cache_path, status) VALUES ('th-b', 'dup-b', 'grid-320', '/tmp/b.webp', 'Ready')`
     );
 
-    // Run migration 004 automatically via runMigrations
-    await runMigrations(legacyDb);
+    // Run the ownership/duplicate repair utility directly (now invoked on demand by GalleryDataService)
+    await repairImageOwnershipAndDuplicates(legacyDb);
 
     // Must be cleanly repaired to 1 row for childA01.png with subfolder_name = 'ChildA'
     const childRows = await legacyDb.all<Array<{ id: string; folder_id: string; subfolder_name: string | null }>>(

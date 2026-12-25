@@ -106,7 +106,7 @@ export class FolderRegistryService {
     const db = customDb || (await getDb());
     const folders = await getAllFolders(db);
     const target = folders.find((f) => f.id === folderId);
-    if (target && removeFromLocalAssets) {
+    if (target && removeFromLocalAssets && isVirtualFolderPath(target.path)) {
       deleteFolderFromDisk(target.name);
     }
     return deleteFolderById(folderId, db);

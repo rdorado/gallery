@@ -1,4 +1,3 @@
-import { ipcMain } from 'electron';
 import {
   deleteGalleryById,
   getAllGalleries,
@@ -9,11 +8,12 @@ import {
 } from '../../../src/shared/database/db.js';
 import type { GalleryItemCategory } from '../../../src/shared/types/domain.js';
 import { IPC_CHANNELS } from './channels.js';
+import { handleTrustedIpc } from './security.js';
 
 export function registerGalleryHandlers(): void {
-  ipcMain.handle(IPC_CHANNELS.GALLERIES_GET_ALL, async () => getAllGalleries());
+  handleTrustedIpc(IPC_CHANNELS.GALLERIES_GET_ALL, async () => getAllGalleries());
 
-  ipcMain.handle(IPC_CHANNELS.GALLERIES_SAVE_ALL, async (_event, galleries: unknown) => {
+  handleTrustedIpc(IPC_CHANNELS.GALLERIES_SAVE_ALL, async (_event, galleries: unknown) => {
     if (!Array.isArray(galleries)) {
       throw new Error('Invalid galleries payload');
     }
@@ -21,16 +21,16 @@ export function registerGalleryHandlers(): void {
     return galleries as GalleryItemCategory[];
   });
 
-  ipcMain.handle(IPC_CHANNELS.GALLERIES_DELETE, async (_event, id: unknown) => {
+  handleTrustedIpc(IPC_CHANNELS.GALLERIES_DELETE, async (_event, id: unknown) => {
     if (typeof id !== 'string' || !id.trim()) {
       throw new Error('Gallery ID is required');
     }
     return deleteGalleryById(id);
   });
 
-  ipcMain.handle(IPC_CHANNELS.GALLERIES_GET_RELATIONS, async () => getGalleryImageRelations());
+  handleTrustedIpc(IPC_CHANNELS.GALLERIES_GET_RELATIONS, async () => getGalleryImageRelations());
 
-  ipcMain.handle(
+  handleTrustedIpc(
     IPC_CHANNELS.GALLERIES_ADD_RELATION,
     async (
       _event,
@@ -53,17 +53,29 @@ export function registerGalleryHandlers(): void {
         };
       }
     ) => {
-      if (!payload?.galleryName || !payload?.image?.id || !payload?.image?.name) {
+      if (
+        typeof payload?.galleryName !== 'string' ||
+        !payload.galleryName.trim() ||
+        typeof payload?.image?.id !== 'string' ||
+        !payload.image.id.trim() ||
+        typeof payload?.image?.name !== 'string' ||
+        !payload.image.name.trim()
+      ) {
         throw new Error('galleryName and valid image are required');
       }
       await saveGalleryImageRelation(payload.galleryName, payload.image);
     }
   );
 
-  ipcMain.handle(
+  handleTrustedIpc(
     IPC_CHANNELS.GALLERIES_REMOVE_RELATION,
     async (_event, payload: { galleryName: string; imageId: string }) => {
-      if (!payload?.galleryName || !payload?.imageId) {
+      if (
+        typeof payload?.galleryName !== 'string' ||
+        !payload.galleryName.trim() ||
+        typeof payload?.imageId !== 'string' ||
+        !payload.imageId.trim()
+      ) {
         throw new Error('galleryName and imageId are required');
       }
       await removeGalleryImageRelation(payload.galleryName, payload.imageId);

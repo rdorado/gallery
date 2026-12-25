@@ -83,16 +83,26 @@ export function createMainWindow(): BrowserWindow {
 
   // Security: deny unexpected popups and redirect external links safely
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https://')) {
-      void shell.openExternal(url);
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'https:') {
+        void shell.openExternal(parsed.toString());
+      }
+    } catch {
+      // Ignore malformed external URLs
     }
     return { action: 'deny' };
   });
 
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
     const devUrl = process.env.ELECTRON_RENDERER_URL;
-    if (targetUrl.startsWith('file://')) return;
-    if (devUrl && targetUrl.startsWith(devUrl)) return;
+    try {
+      const parsed = new URL(targetUrl);
+      if (parsed.protocol === 'file:') return;
+      if (devUrl && parsed.origin === new URL(devUrl).origin) return;
+    } catch {
+      // Block malformed navigation targets
+    }
     event.preventDefault();
   });
 
