@@ -62,10 +62,10 @@ if (process.platform !== 'win32' && !commandExists('wine')) {
 
 if (packageOnly) {
   console.log(`==> Packaging portable Windows app (win32/${targetArch})...`);
-  run('npx', ['electron-forge', 'package', '--platform=win32', `--arch=${targetArch}`]);
+  run('node', ['node_modules/@electron-forge/cli/dist/electron-forge.js', 'package', '--platform=win32', `--arch=${targetArch}`]);
   console.log(`==> Portable Windows app ready in out/Gallery-win32-${targetArch}/`);
 } else {
   console.log(`==> Building Windows distributables (Squirrel installer + ZIP) for win32/${targetArch}...`);
-  run('npx', ['electron-forge', 'make', '--platform=win32', `--arch=${targetArch}`]);
+  run('node', ['node_modules/@electron-forge/cli/dist/electron-forge.js', 'make', '--platform=win32', `--arch=${targetArch}`]);
   console.log(`==> Windows build artifacts ready in out/make/`);
 }

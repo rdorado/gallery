@@ -143,7 +143,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          npx electron-forge package --platform=win32 --arch=x64 2>&1 | Tee-Object -FilePath out/logs/forge-package.log
+          node node_modules/@electron-forge/cli/dist/electron-forge.js package --platform=win32 --arch=x64 2>&1 | Tee-Object -FilePath out/logs/forge-package.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/validate-ci-artifacts.mjs --check-packaged=out/Gallery-win32-x64
 
@@ -247,7 +247,7 @@ jobs:
           DEB_NAME: ${{ needs.validate.outputs.ubuntu_deb }}
         run: |
           set -o pipefail
-          npx electron-forge make --platform=linux --arch=x64 --targets=@electron-forge/maker-deb 2>&1 | tee out/logs/forge-deb.log
+          node node_modules/@electron-forge/cli/dist/electron-forge.js make --platform=linux --arch=x64 --targets=@electron-forge/maker-deb 2>&1 | tee out/logs/forge-deb.log
           node scripts/validate-ci-artifacts.mjs --check-packaged=out/Gallery-linux-x64
           DEB_SRC="$(find out/make/deb -type f -name '*.deb' | head -n 1)"
           if [ -z "$DEB_SRC" ]; then
@@ -272,7 +272,7 @@ jobs:
         run: |
           set -o pipefail
           chmod +x snap/local/launch-gallery.sh scripts/build-snap.sh
-          SKIP_BUILD=1 SKIP_PACKAGE=1 SNAPCRAFT_PACK_ARGS="--destructive-mode" bash scripts/build-snap.sh amd64 2>&1 | tee out/logs/snap-build.log
+          SKIP_BUILD=1 SKIP_PACKAGE=1 SNAPCRAFT_USE_SUDO=1 SNAPCRAFT_PACK_ARGS="--destructive-mode" bash scripts/build-snap.sh amd64 2>&1 | tee out/logs/snap-build.log
           SNAP_SRC="$(find out/snap -maxdepth 1 -type f -name '*.snap' | head -n 1)"
           if [ -z "$SNAP_SRC" ]; then
             echo "ERROR: No .snap package found under out/snap" >&2

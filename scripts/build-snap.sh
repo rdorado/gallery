@@ -37,7 +37,7 @@ esac
 PACKAGED_DIR="out/Gallery-linux-${FORGE_ARCH}"
 if [ "${SKIP_PACKAGE:-0}" != "1" ]; then
   echo "==> Packaging Electron application for linux/${TARGET_ARCH}..."
-  npx electron-forge package --platform=linux --arch="$FORGE_ARCH"
+  node node_modules/@electron-forge/cli/dist/electron-forge.js package --platform=linux --arch="$FORGE_ARCH"
 fi
 
 if [ ! -d "$PACKAGED_DIR" ]; then
@@ -72,14 +72,23 @@ if ! command -v snapcraft >/dev/null 2>&1; then
   exit 2
 fi
 
+SNAPCRAFT_BIN="$(command -v snapcraft)"
 echo "==> Building Snap package with Snapcraft (${TARGET_ARCH})..."
-# shellcheck disable=SC2086
-snapcraft pack ${SNAPCRAFT_PACK_ARGS:-}
+if [ "${SNAPCRAFT_USE_SUDO:-0}" = "1" ]; then
+  # shellcheck disable=SC2086
+  sudo "$SNAPCRAFT_BIN" pack ${SNAPCRAFT_PACK_ARGS:-}
+else
+  # shellcheck disable=SC2086
+  "$SNAPCRAFT_BIN" pack ${SNAPCRAFT_PACK_ARGS:-}
+fi
 
 mkdir -p out/snap
 SNAP_FOUND=0
 for f in ./*.snap; do
   if [ -f "$f" ]; then
+    if [ "${SNAPCRAFT_USE_SUDO:-0}" = "1" ]; then
+      sudo chown "$(id -u):$(id -g)" "$f"
+    fi
     mv -f "$f" out/snap/
     SNAP_FOUND=1
   fi

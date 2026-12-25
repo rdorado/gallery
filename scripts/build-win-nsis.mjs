@@ -50,7 +50,7 @@ const portableScript = path.resolve(ROOT, 'packaging', 'windows', 'portable.nsi'
 
 if (!fs.existsSync(stageDir)) {
   console.error(`ERROR: Packaged Windows directory not found: ${stageDir}`);
-  console.error(`Run: npx electron-forge package --platform=win32 --arch=${archArg}`);
+  console.error(`Run: node node_modules/@electron-forge/cli/dist/electron-forge.js package --platform=win32 --arch=${archArg}`);
   process.exit(1);
 }
 if (!fs.existsSync(iconFile)) {
