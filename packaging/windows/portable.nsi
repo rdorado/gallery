@@ -35,7 +35,6 @@ OutFile "${OUT_FILE}"
 Icon "${ICON_FILE}"
 InstallDir "$LOCALAPPDATA\Gallery-Portable\${APP_VERSION}"
 RequestExecutionLevel user
-SetShellVarContext current
 AutoCloseWindow true
 ShowInstDetails nevershow
 XPStyle on

@@ -36,7 +36,6 @@ OutFile "${OUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\${APP_NAME}"
 InstallDirRegKey HKCU "${APP_DIR_REG_KEY}" "InstallDir"
 RequestExecutionLevel user
-SetShellVarContext current
 BrandingText "${APP_NAME} ${APP_VERSION}"
 
 VIProductVersion "${APP_VI_VERSION}"
